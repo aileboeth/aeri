@@ -974,7 +974,7 @@ impl Client {
         if let Some(a) = q.album {
             params.push(("album", a.to_owned()));
         }
-        let resp = self.http.get(UNISON_API).query(&params).timeout(Duration::from_secs(10)).send().await?;
+        let resp = self.http.get(UNISON_API).query(&params).timeout(Duration::from_secs(5)).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(vec![]);
         }
