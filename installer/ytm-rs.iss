@@ -51,7 +51,9 @@ ShowLanguageDialog=no
 LanguageDetectionMethod=none
 SetupIconFile=..\assets\icon\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
-CloseApplications=yes
+; Asked for by EndRunning instead: Windows' own way asks every window to close, which with
+; "Close to tray" on only hides the app, and takes its tray icon.
+CloseApplications=no
 
 #ifdef Arm64
 [Messages]
@@ -65,6 +67,10 @@ Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
+en.Running=Aeri is running, perhaps in the notification area.%n%nClose it and go on?
+en.StillRunning=Aeri couldn't be closed. Close it, then try again.
+zh.Running=Aeri 正在运行，也可能是在后台。%n%n要关闭它并继续吗？
+zh.StillRunning=没能关闭 Aeri，请先手动关闭它再重试。
 en.DataTitle=Data Folder
 en.DataAbout=Where should Aeri keep its data?
 en.DataHint=Settings, caches, lyrics and the listening history go in this folder. Updates and uninstalling leave it alone. To go on with the data of a portable copy, choose its "data" folder.
@@ -199,6 +205,64 @@ begin
   Ico := ExpandConstant('{app}\icons\') + Id + '.ico';
   if FileExists(Ico) then
     Result := Ico;
+end;
+
+// How many copies of this install's exe run (its helpers are the same exe), ended if `Stop`.
+// By its path: a portable copy elsewhere is left alone. 0 where Windows can't say.
+function Running(Stop: Boolean): Integer;
+var
+  Locator, Service, Found, One: Variant;
+  I: Integer;
+begin
+  Result := 0;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''{#AppExe}''');
+    for I := 0 to Found.Count - 1 do
+    begin
+      One := Found.ItemIndex(I);
+      if VarIsNull(One.ExecutablePath) or (CompareText(One.ExecutablePath, ExpandConstant('{app}\{#AppExe}')) <> 0) then
+        Continue;
+      Result := Result + 1;
+      if Stop then
+        One.Terminate(0);
+    end;
+  except
+    Log('Running: ' + GetExceptionMessage);
+  end;
+end;
+
+// Ends the app, asking first unless nobody's there to ask. It saves as it goes, so nothing
+// but the last seconds' place in the song is lost. False: it's still there.
+function EndRunning(Silent: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  Result := Running(False) = 0;
+  if Result then
+    Exit;
+  if not Silent and (MsgBox(CustomMessage('Running'), mbConfirmation, MB_OKCANCEL) <> IDOK) then
+    Exit;
+  for I := 1 to 25 do
+  begin
+    Result := Running(True) = 0;
+    if Result then
+      Exit;
+    Sleep(200);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not EndRunning(WizardSilent) then
+    Result := CustomMessage('StillRunning');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := EndRunning(UninstallSilent);
 end;
 
 // Removes the shortcuts an install from before the rename left, each only once the one by

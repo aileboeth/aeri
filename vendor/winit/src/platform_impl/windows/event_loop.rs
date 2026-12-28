@@ -2662,6 +2662,10 @@ unsafe extern "system" fn thread_event_target_callback(
             userdata_removed = true;
             0
         },
+        // ytm-rs: an installer or `taskkill` closing the app asks each of its windows to
+        // close, this one too. Destroyed by the default answer, it left an app that only hid
+        // its own window ("Close to tray") running for good with nothing to wake its loop.
+        WM_CLOSE => 0,
         WM_PAINT => unsafe {
             ValidateRect(window, ptr::null());
             // Default WM_PAINT behaviour. This makes sure modals and popups are shown immediately
