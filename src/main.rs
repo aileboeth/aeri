@@ -728,6 +728,9 @@ pub fn data_dir() -> std::path::PathBuf {
     if let Some(dir) = update::portable_dir() {
         return dir.join("data");
     }
+    if let Some(dir) = update::chosen_data_dir() {
+        return dir;
+    }
     directories::ProjectDirs::from("", "", "ytm-rs").expect("no home directory").data_dir().to_path_buf()
 }
 

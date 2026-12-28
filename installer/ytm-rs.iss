@@ -1,4 +1,4 @@
-; Inno Setup script for Aeri. The app was called ytm-rs before: its exe, its folder in
+﻿; Inno Setup script for Aeri. The app was called ytm-rs before: its exe, its folder in
 ; %APPDATA% and this script keep that name.
 ; Build: cargo build --release, then
 ;   iscc installer\ytm-rs.iss
@@ -23,12 +23,14 @@
 #endif
 
 [Setup]
-AppId={{6E0B7C4A-2D1F-4C8E-9B3A-7F5D1E2A9C40}
+; Not upstream's: with that, winget and upstream's own installer would take this fork for
+; theirs and put the official app in its place. src/update.rs has it too.
+AppId={{B1F4D0E7-83A5-4E0C-9A6D-2C71E85F3B96}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=grapedjuice
-AppPublisherURL=https://aerimusic.app
-AppSupportURL=https://github.com/grapedjuice/aeri/issues
+AppPublisher=aileboeth
+AppPublisherURL=https://github.com/aileboeth/aeri
+AppSupportURL=https://github.com/aileboeth/aeri
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -55,8 +57,20 @@ CloseApplications=yes
 WindowsVersionNotSupported=This is the Aeri installer for Windows on ARM PCs, and this PC has an Intel or AMD processor.%n%nDownload aeri-setup-{#AppVersion}.exe instead, the one without -arm64 in its name.
 #endif
 
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[CustomMessages]
+en.DataTitle=Data Folder
+en.DataAbout=Where should Aeri keep its data?
+en.DataHint=Settings, caches, lyrics and the listening history go in this folder. Updates and uninstalling leave it alone. To go on with the data of a portable copy, choose its "data" folder.
+zh.DataTitle=数据存放位置
+zh.DataAbout=Aeri 的数据放在哪里？
+zh.DataHint=设置、缓存、歌词和听歌记录都放在这个文件夹里，更新和卸载都不会删除它。想接着用便携版的数据，就选便携版里的 data 文件夹。
+
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#BinDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -88,7 +102,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [UninstallDelete]
 ; Installers downloaded by the in-app updater.
-Type: filesandordirs; Name: "{userappdata}\ytm-rs\data\updates"
+Type: filesandordirs; Name: "{code:DataDir}\updates"
+Type: files; Name: "{app}\data-dir.txt"
 ; The app's own Start menu shortcut on an all-users install, for a custom app icon, by its
 ; name now and from before the rename.
 Type: files; Name: "{userprograms}\{#AppName}\{#AppName}.lnk"
@@ -105,6 +120,60 @@ const
   // Settings › App icon's icons but Classic, as named in appicon.rs (a test checks).
   IconVariants = ',official,smilering,gear,wave,vinyl,lyrics,duet,kawarp,fluent,';
 
+var
+  DataPage: TInputDirWizardPage;
+  // Where the data was before this install, by what the last one was told.
+  LastDataDir: String;
+
+function UsualDataDir: String;
+begin
+  Result := ExpandConstant('{userappdata}\ytm-rs\data');
+end;
+
+// Asked after the program's own folder. A silent install (the app's updates) keeps the last
+// choice; /DATADIR= sets it.
+procedure InitializeWizard;
+begin
+  LastDataDir := GetPreviousData('DataDir', UsualDataDir);
+  DataPage := CreateInputDirPage(wpSelectDir, CustomMessage('DataTitle'), CustomMessage('DataAbout'), CustomMessage('DataHint'), False, '');
+  DataPage.Add('');
+  DataPage.Values[0] := ExpandConstant('{param:DATADIR|' + LastDataDir + '}');
+end;
+
+function DataDir(Param: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(Trim(DataPage.Values[0]));
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  // Not loose in the root of a drive.
+  if (CurPageID = DataPage.ID) and (Length(AddBackslash(DataDir(''))) = 3) then
+    DataPage.Values[0] := AddBackslash(DataDir('')) + 'Aeri Data';
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'DataDir', DataDir(''));
+end;
+
+// Tells the app where its data is (src/update.rs, chosen_data_dir), and copies what was in
+// the last place to a new one with none yet. The old copy stays.
+procedure SettleDataDir;
+var
+  Told: String;
+  Code: Integer;
+begin
+  Told := ExpandConstant('{app}\data-dir.txt');
+  if CompareText(DataDir(''), UsualDataDir) = 0 then
+    DeleteFile(Told)
+  else
+    SaveStringsToUTF8FileWithoutBOM(Told, [DataDir('')], False);
+  if (CompareText(DataDir(''), LastDataDir) <> 0) and FileExists(LastDataDir + '\app.ron') and not FileExists(DataDir('') + '\app.ron') then
+    Exec(ExpandConstant('{sys}\robocopy.exe'), '"' + LastDataDir + '" "' + DataDir('') + '" /E /R:1 /W:1 /XD "' + LastDataDir + '\updates"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 // The icon for the app's shortcuts: the one picked in Settings › App icon (the app saves its
 // name in its data folder) when it's one of IconVariants and in {app}\icons, else the exe's
 // own, the classic one. The app points its shortcuts at the same file (appicon.rs).
@@ -114,7 +183,7 @@ var
   Id, Ico: String;
 begin
   Result := ExpandConstant('{app}\{#AppExe}');
-  if not LoadStringFromFile(ExpandConstant('{userappdata}\ytm-rs\data\app_icon'), Saved) then
+  if not LoadStringFromFile(DataDir('') + '\app_icon', Saved) then
     Exit;
   Id := Trim(String(Saved));
   // Only a name from the list: never a path, nor an icon an older version left behind.
@@ -141,6 +210,7 @@ begin
   // After [Icons], and once nothing can roll the install back.
   if CurStep <> ssPostInstall then
     Exit;
+  SettleDataDir;
   RemoveOldShortcuts(ExpandConstant('{autoprograms}\ytm-rs'));
   RemoveDir(ExpandConstant('{autoprograms}\ytm-rs'));
   // Going back to a version from before the rename puts them in the new folder.

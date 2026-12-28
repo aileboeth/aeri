@@ -52,10 +52,18 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\portable" | Out-Null
 Copy-Item target\release\ytm-rs.exe, installer\portable.txt, README.md, LICENSE "$out\portable"
 # 文件名是更新程序要找的名字（src/update.rs，asset_name）。
+$setup = "$out\aeri-setup-$Version.exe"
+$iscc = 'D:\Development\InnoSetup\ISCC.exe'
+if (-not (Test-Path $iscc)) { throw "没找到 Inno Setup：$iscc" }
+Invoke-Checked '制作安装程序' { & $iscc /Q "/DAppVersion=$Version" "/O$out" installer\ytm-rs.iss }
 $zip = "$out\aeri-portable-$Version.zip"
 Invoke-Checked '打包' { & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C "$out\portable" ytm-rs.exe portable.txt README.md LICENSE }
-$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-Write-Output "$zip`nSHA-256 $sha"
+$files = @($setup, $zip)
+$sums = @{}
+foreach ($f in $files) {
+    $sums[(Split-Path $f -Leaf)] = 'sha256:' + (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    Write-Output "$f  $([math]::Round((Get-Item $f).Length / 1MB, 1)) MB"
+}
 if (-not $Publish) { Write-Output '没有加 -Publish：只打了包，什么都没上传。'; return }
 
 # 用 gh 已登录的账号，不弹登录窗口。
@@ -63,8 +71,11 @@ Invoke-Checked '推送代码' { & $git -c 'credential.helper=' -c 'credential.he
 $notesPath = "$out\notes.md"
 [IO.File]::WriteAllText($notesPath, $Notes, (New-Object Text.UTF8Encoding $false))
 # 先建草稿、传完文件再公开，软件不会读到缺文件的版本。
-Invoke-Checked '创建发布' { gh release create "v$Version" $zip --repo $repo --target $head --title "Aeri $Version" --notes-file $notesPath --draft }
-$digest = gh release view "v$Version" --repo $repo --json assets --jq '.assets[0].digest'
-if ($digest -ne "sha256:$sha") { throw "GitHub 上的文件校验值对不上（$digest），草稿没有公开" }
+Invoke-Checked '创建发布' { gh release create "v$Version" $files --repo $repo --target $head --title "Aeri $Version" --notes-file $notesPath --draft }
+$assets = (gh release view "v$Version" --repo $repo --json assets | ConvertFrom-Json).assets
+foreach ($name in $sums.Keys) {
+    $digest = ($assets | Where-Object name -eq $name).digest
+    if ($digest -ne $sums[$name]) { throw "GitHub 上 $name 的校验值对不上（$digest），草稿没有公开" }
+}
 Invoke-Checked '公开发布' { gh release edit "v$Version" --repo $repo --draft=false --latest }
 Write-Output "已发布：https://github.com/$repo/releases/tag/v$Version"

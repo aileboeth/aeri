@@ -402,6 +402,27 @@ pub fn portable_dir() -> Option<PathBuf> {
     dir.join("portable.txt").exists().then_some(dir)
 }
 
+/// What the installer leaves beside the exe when it's told to keep the data somewhere else
+/// than %APPDATA%: a line with that folder.
+const DATA_DIR: &str = "data-dir.txt";
+
+/// The folder picked in the installer for the app's data. Read once: the app asks for it all
+/// over, and it can't change while running. One that can't be made (a drive that isn't there)
+/// is as none, so the app opens all the same, with what's in the usual place.
+pub fn chosen_data_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let text = std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name(DATA_DIR)).ok()?;
+        data_dir_in(&text).filter(|d| std::fs::create_dir_all(d).is_ok())
+    })
+    .clone()
+}
+
+fn data_dir_in(text: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(text.trim_start_matches('\u{feff}').lines().next()?.trim());
+    dir.is_absolute().then_some(dir)
+}
+
 /// Remove the exe a portable update replaced (it was still running then), and any
 /// new one a failed swap left beside it.
 pub fn clean_portable() {
@@ -901,7 +922,7 @@ fn all_users(dir: &Path) -> bool {
     let read = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C4A-2D1F-4C8E-9B3A-7F5D1E2A9C40}_is1"),
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B1F4D0E7-83A5-4E0C-9A6D-2C71E85F3B96}_is1"),
             w!("InstallLocation"),
             RRF_RT_REG_SZ,
             None,
@@ -1279,6 +1300,27 @@ name=io.github.grapedjuice.ytm-rs
             }
         }
         assert!(find_asset(&json!({}), Kind::Deb, "0.4.1", "linux", "x86_64").is_none());
+    }
+
+    #[test]
+    fn the_data_folder_is_the_installers_line() {
+        use super::data_dir_in;
+        let dir = if cfg!(windows) { r"D:\音乐\Aeri Data" } else { "/data/Aeri" };
+        for text in [dir.to_owned(), format!("\u{feff}{dir}\r\n"), format!("  {dir}  \nmore")] {
+            assert_eq!(data_dir_in(&text).as_deref(), Some(std::path::Path::new(dir)), "{text:?}");
+        }
+        // Relative, it would be a folder of wherever the app was started from.
+        for text in ["", "\n", "data", r"..\data"] {
+            assert_eq!(data_dir_in(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_installer_is_the_one_updates_look_for() {
+        let (iss, here) = (include_str!("../installer/ytm-rs.iss"), include_str!("update.rs"));
+        let id = iss.lines().find_map(|l| l.strip_prefix("AppId={")).expect("an AppId").trim();
+        assert!(here.contains(&format!(r"Uninstall\{id}_is1")), "{id}");
+        assert!(iss.contains(super::DATA_DIR));
     }
 
     #[test]
