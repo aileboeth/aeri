@@ -84,20 +84,19 @@ pub(super) fn paint(app: &mut App, ui: &Ui, art: Rect, now: f64) {
     glow(p, art.center(), r0 - 6.0, r0 + side * (0.17 + bass * 0.07), hsl(222.0, 1.0, 0.64).gamma_multiply(0.2 + bass * 0.22));
     let n = RAYS * 2;
     let width = (std::f32::consts::TAU * r0 / n as f32 * 0.46).max(2.0);
-    let spin = (now / 14.0) as f32 % std::f32::consts::TAU;
+    // Paused it stops where it is, and goes on from there.
+    if playing {
+        app.ring_turn = (app.ring_turn + dt / 14.0) % std::f32::consts::TAU;
+    }
     for i in 0..n {
         let k = if i < RAYS { i } else { n - 1 - i };
         let level = levels[k];
-        let dir = Vec2::angled(std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU + if playing { spin } else { app.ring_rest });
+        let dir = Vec2::angled(std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU + app.ring_turn);
         let color = hsl(188.0 + k as f32 / RAYS as f32 * 92.0, 0.92, 0.64 + level * 0.1).gamma_multiply(0.72 + level * 0.28);
         let (a, b) = (art.center() + dir * r0, art.center() + dir * (r0 + side * (0.014 + level * 0.155)));
         p.line_segment([a, b], Stroke::new(width, color));
         // Round ends.
         p.circle_filled(b, width / 2.0, color);
-    }
-    // Paused, it stops where it is rather than jump.
-    if playing {
-        app.ring_rest = spin;
     }
     if !app.window_hidden && (playing || app.ring_levels.0.iter().any(|l| *l > 0.004)) {
         super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(33));

@@ -209,7 +209,6 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     // Locked, the window isn't told of the pointer: it's asked for.
     #[cfg(windows)]
     {
-        d.window.watch(d.locked, ctx, id);
         if d.locked {
             let at = d.window.pointer().map(|p| (p.to_vec2() / d.ppp).to_pos2());
             if at != d.pointer {
@@ -239,7 +238,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     }
     let wait = ctx.show_viewport_immediate(id, builder, |ui, _| body(app, ui));
     #[cfg(windows)]
-    app.desktop_lyrics.window.settle(crate::tr!("settings-desktop-lyrics"));
+    {
+        let d = &mut app.desktop_lyrics;
+        d.window.settle(crate::tr!("settings-desktop-lyrics"));
+        // After the window is found, so a locked one is watched even if no other frame comes.
+        d.window.watch(d.locked, ctx, id);
+    }
     let Some(wait) = wait else { return };
     if app.window_hidden {
         // eframe holds a minimized or hidden window to 10 fps, and this one is drawn in its

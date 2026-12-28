@@ -68,8 +68,10 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 en.Running=Aeri is running, perhaps in the notification area.%n%nClose it and go on?
+en.Kept=Aeri is still running, so nothing was installed.
 en.StillRunning=Aeri couldn't be closed. Close it, then try again.
 zh.Running=Aeri 正在运行，也可能是在后台。%n%n要关闭它并继续吗？
+zh.Kept=Aeri 还在运行，所以没有安装。
 zh.StillRunning=没能关闭 Aeri，请先手动关闭它再重试。
 en.DataTitle=Data Folder
 en.DataAbout=Where should Aeri keep its data?
@@ -152,19 +154,28 @@ end;
 function DataDir(Param: String): String;
 begin
   Result := RemoveBackslashUnlessRoot(Trim(DataPage.Values[0]));
+  // Not loose in the root of a drive.
+  if Length(AddBackslash(Result)) = 3 then
+    Result := AddBackslash(Result) + 'Aeri Data';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  // Not loose in the root of a drive.
-  if (CurPageID = DataPage.ID) and (Length(AddBackslash(DataDir(''))) = 3) then
-    DataPage.Values[0] := AddBackslash(DataDir('')) + 'Aeri Data';
+  // As it will be, so it's seen.
+  if CurPageID = DataPage.ID then
+    DataPage.Values[0] := DataDir('');
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'DataDir', DataDir(''));
+end;
+
+// Whether what was in the last place is to be copied to the one picked now.
+function CopiesData: Boolean;
+begin
+  Result := (CompareText(DataDir(''), LastDataDir) <> 0) and FileExists(LastDataDir + '\app.ron') and not FileExists(DataDir('') + '\app.ron');
 end;
 
 // Tells the app where its data is (src/update.rs, chosen_data_dir), and copies what was in
@@ -179,7 +190,7 @@ begin
     DeleteFile(Told)
   else
     SaveStringsToUTF8FileWithoutBOM(Told, [DataDir('')], False);
-  if (CompareText(DataDir(''), LastDataDir) <> 0) and FileExists(LastDataDir + '\app.ron') and not FileExists(DataDir('') + '\app.ron') then
+  if CopiesData then
     Exec(ExpandConstant('{sys}\robocopy.exe'), '"' + LastDataDir + '" "' + DataDir('') + '" /E /R:1 /W:1 /XD "' + LastDataDir + '\updates"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   // Nothing saved yet, installed in Chinese: the app starts in it as well, whatever Windows is
   // shown in, with translations into it and the desktop lyrics on.
@@ -193,10 +204,14 @@ end;
 function ShortcutIcon(Param: String): String;
 var
   Saved: AnsiString;
-  Id, Ico: String;
+  Dir, Id, Ico: String;
 begin
   Result := ExpandConstant('{app}\{#AppExe}');
-  if not LoadStringFromFile(DataDir('') + '\app_icon', Saved) then
+  // The shortcuts are made before the data is copied.
+  Dir := DataDir('');
+  if CopiesData then
+    Dir := LastDataDir;
+  if not LoadStringFromFile(Dir + '\app_icon', Saved) then
     Exit;
   Id := Trim(String(Saved));
   // Only a name from the list: never a path, nor an icon an older version left behind.
@@ -233,36 +248,101 @@ begin
   end;
 end;
 
-// Ends the app, asking first unless nobody's there to ask. It saves as it goes, so nothing
-// but the last seconds' place in the song is lost. False: it's still there.
-function EndRunning(Silent: Boolean): Boolean;
+// Whether the exe can't be replaced: it runs with more rights than this installer has, where
+// Windows doesn't say whose path a process has.
+function InUse: Boolean;
 var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(ExpandConstant('{app}\{#AppExe}')) then
+    Exit;
+  try
+    Stream := TFileStream.Create(ExpandConstant('{app}\{#AppExe}'), fmOpenReadWrite);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// Asks the running copy to save and leave, over the pipe it takes links from (src/deeplink.rs).
+// Versions up to 0.5.1.5 don't know the message. False: nobody there to ask.
+function AskToLeave: Boolean;
+var
+  Stream: TFileStream;
+  User, Pipe: String;
+  Msg: AnsiString;
   I: Integer;
 begin
-  Result := Running(False) = 0;
-  if Result then
+  Result := False;
+  User := GetEnv('USERNAME');
+  for I := 1 to Length(User) do
+    if Pos(Lowercase(User[I]), 'abcdefghijklmnopqrstuvwxyz0123456789-_') = 0 then
+      User[I] := '_';
+  // /PIPE= is for tests, whose copies have pipes of their own.
+  Pipe := ExpandConstant('{param:PIPE|ytm-rs-jam-' + User + '}');
+  Msg := Utf8Encode('quit ' + ExpandConstant('{app}\{#AppExe}') + #10);
+  try
+    Stream := TFileStream.Create('\\.\pipe\' + Pipe, fmOpenWrite);
+    try
+      Stream.WriteBuffer(Msg, Length(Msg));
+      Result := True;
+    finally
+      Stream.Free;
+    end;
+  except
+    Log('AskToLeave: ' + GetExceptionMessage);
+  end;
+end;
+
+const
+  Ended = 0;
+  Kept = 1;
+  Stuck = 2;
+
+// Has the app leave, asking first unless nobody's there to ask. It gets a while to save and go
+// by itself; after that it's ended, and what was changed in the last 30 seconds may be lost.
+function EndRunning(Silent: Boolean): Integer;
+var
+  I, Patience: Integer;
+begin
+  Result := Ended;
+  if (Running(False) = 0) and not InUse then
     Exit;
   if not Silent and (MsgBox(CustomMessage('Running'), mbConfirmation, MB_OKCANCEL) <> IDOK) then
-    Exit;
-  for I := 1 to 25 do
   begin
-    Result := Running(True) = 0;
-    if Result then
+    Result := Kept;
+    Exit;
+  end;
+  Patience := 0;
+  if AskToLeave then
+    Patience := 30;
+  for I := 1 to Patience + 25 do
+  begin
+    if (Running(I > Patience) = 0) and not InUse then
       Exit;
     Sleep(200);
   end;
+  Result := Stuck;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not EndRunning(WizardSilent) then
-    Result := CustomMessage('StillRunning');
+  case EndRunning(WizardSilent) of
+    Kept: Result := CustomMessage('Kept');
+    Stuck: Result := CustomMessage('StillRunning');
+  end;
 end;
 
 function InitializeUninstall: Boolean;
+var
+  How: Integer;
 begin
-  Result := EndRunning(UninstallSilent);
+  How := EndRunning(UninstallSilent);
+  Result := How = Ended;
+  if (How = Stuck) and not UninstallSilent then
+    MsgBox(CustomMessage('StillRunning'), mbError, MB_OK);
 end;
 
 // Removes the shortcuts an install from before the rename left, each only once the one by

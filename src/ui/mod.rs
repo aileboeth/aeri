@@ -171,7 +171,7 @@ pub enum NpTab {
     Art,
 }
 
-pub use desktop_lyrics::set_see_through as set_desktop_lyrics_see_through;
+pub use desktop_lyrics::{available as desktop_lyrics_available, set_see_through as set_desktop_lyrics_see_through};
 pub use mini::{init_pill, set_hwnd as set_mini_hwnd};
 
 /// Settings › General › Window › Open on: the pages the app can start on, as saved and
@@ -1082,7 +1082,7 @@ pub struct App {
     spectrum_running: bool,
     /// The rays around a ringed cover (`ring`), and how far round they were when they stopped.
     ring_levels: ring::Levels,
-    ring_rest: f32,
+    ring_turn: f32,
     /// Last visualizer preference seen by the visibility sync, including settings changes.
     spectrum_setting: bool,
     /// Bright album art is darkened behind now playing and the pages, for the text over it.
@@ -1386,6 +1386,8 @@ pub struct App {
     tray_left_focus: bool,
     /// Closing for real (Quit from the tray, restart to update): don't hide.
     exiting: bool,
+    /// Closing for an installer: it replaces this version, and an update waiting here doesn't.
+    leaving_for_setup: bool,
     /// Minimized, hidden in the tray, or out of sight behind other windows (`occluded`):
     /// nothing is drawn.
     window_hidden: bool,
@@ -1890,6 +1892,7 @@ impl App {
             in_tray: false,
             tray_left_focus: false,
             exiting: false,
+            leaving_for_setup: false,
             window_hidden: false,
             occluded: false,
             occlusion: crate::occluded::Watch::new(),
@@ -1975,7 +1978,7 @@ impl App {
             visualizer: get("visualizer").is_some_and(|v| v == "1"),
             spectrum_running: false,
             ring_levels: Default::default(),
-            ring_rest: 0.0,
+            ring_turn: 0.0,
             spectrum_setting: get("visualizer").is_some_and(|v| v == "1"),
             dim_bright: get("dim_bright").is_none_or(|v| v == "1"),
             high_refresh: get("high_refresh").is_some_and(|v| v == "1"),
@@ -2989,6 +2992,10 @@ impl eframe::App for App {
             self.start_hidden = None;
             self.bring_back(ctx, wayland);
         }
+        if crate::deeplink::take_quit() {
+            self.leaving_for_setup = true;
+            self.quit(ctx);
+        }
         for link in crate::deeplink::take() {
             // Opened with a link (a song, a playlist, a Jam invite): that's what's wanted,
             // not last session's song, even while the link is still being looked up.
@@ -3708,6 +3715,9 @@ impl eframe::App for App {
         if let (Some(bg), Some(gl)) = (&self.bg, gl) {
             bg.destroy(gl);
             crate::shader::destroy_glass(gl);
+        }
+        if self.leaving_for_setup {
+            return;
         }
         // A downloaded update installs as the app closes (and relaunches it when the
         // user asked to restart).

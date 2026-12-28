@@ -36,6 +36,11 @@ const SHOW_MSG: &str = "show";
 /// What a launch at sign-in sends: the app is running already, so this one only leaves.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 const HERE_MSG: &str = "here";
+/// What this app's installer sends, with the exe it's about to replace: that copy saves and
+/// leaves. Older versions take it for an invalid message.
+#[cfg_attr(not(windows), allow(dead_code))]
+const QUIT_MSG: &str = "quit ";
+static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Older versions' updater relaunches with this: the old copy may still be exiting, so
 /// don't hand over to it. (Relaunches now wait for it to exit: see `update::wait_for_predecessor`.)
 const RELAUNCH_FLAG: &str = "--relaunch";
@@ -120,6 +125,18 @@ pub fn take() -> Vec<Link> {
 /// Whether a later launch asked for the window since the last call.
 pub fn take_show() -> bool {
     SHOW.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the installer asked this copy to leave.
+pub fn take_quit() -> bool {
+    QUIT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `msg` asks the copy running from `exe` to leave: another copy isn't replaced.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn asks_to_quit(msg: &str, exe: &std::path::Path) -> Option<bool> {
+    let which = msg.trim().strip_prefix(QUIT_MSG)?.trim();
+    Some(which.to_lowercase() == exe.to_string_lossy().to_lowercase())
 }
 
 /// A plain launch while another copy runs: bring that one's window up instead, so only
@@ -442,6 +459,14 @@ mod win {
                 wake();
                 continue;
             }
+            if let Some(this) = super::asks_to_quit(&String::from_utf8_lossy(&msg), &std::env::current_exe().unwrap_or_default()) {
+                log::info!("the installer asked {} to leave", if this { "this copy" } else { "another copy" });
+                if this {
+                    super::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                    wake();
+                }
+                continue;
+            }
             match super::received(&String::from_utf8_lossy(&msg)) {
                 Some(link) => {
                     log::info!("link received from another launch: {link:?}");
@@ -574,6 +599,16 @@ mod tests {
         for other in ["", SHOW_MSG, "--autostart", "https://example.com/watch?v=dQw4w9WgXcQ", "ytm-rs://theme/..", "ytm-rs://room/ABC234"] {
             assert_eq!(received(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn the_installer_asks_only_the_copy_it_replaces() {
+        let exe = std::path::Path::new(r"D:\音乐\Aeri\ytm-rs.exe");
+        assert_eq!(asks_to_quit("quit d:\\音乐\\aeri\\YTM-RS.exe\n", exe), Some(true));
+        assert_eq!(asks_to_quit(r"quit D:\Aeri portable\ytm-rs.exe", exe), Some(false));
+        assert_eq!(asks_to_quit("show", exe), None);
+        // An older version finds no link in it.
+        assert_eq!(received(r"quit D:\Aeri\ytm-rs.exe"), None);
     }
 
     #[test]

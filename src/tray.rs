@@ -390,7 +390,7 @@ pub fn finish_interaction() {
 mod desktop {
     use std::sync::Once;
 
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     use super::{Cmd, Now, interact, menu_song, push, tooltip, tray_image};
@@ -479,19 +479,15 @@ mod desktop {
         let toggle = MenuItem::with_id("toggle", crate::tr!("window-tray-show"), true, None);
         let lyrics = CheckMenuItem::with_id("lyrics", crate::tr!("settings-desktop-lyrics"), true, false, None);
         let lock = CheckMenuItem::with_id("lock", crate::tr!("desktop-lyrics-lock"), false, false, None);
-        let menu = Menu::with_items(&[
-            &song,
-            &play,
-            &next,
-            &prev,
-            &PredefinedMenuItem::separator(),
-            &lyrics,
-            &lock,
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("recognize", crate::tr!("recognize-song"), true, None),
-            &toggle,
-            &MenuItem::with_id("quit", crate::tr!("window-quit"), true, None),
-        ])?;
+        let (recognize, quit) = (MenuItem::with_id("recognize", crate::tr!("recognize-song"), true, None), MenuItem::with_id("quit", crate::tr!("window-quit"), true, None));
+        let lines = [PredefinedMenuItem::separator(), PredefinedMenuItem::separator()];
+        let mut items: Vec<&dyn IsMenuItem> = vec![&song, &play, &next, &prev, &lines[0]];
+        // Only where they can show, as everywhere else.
+        if crate::ui::desktop_lyrics_available() {
+            items.extend([&lyrics as &dyn IsMenuItem, &lock, &lines[1]]);
+        }
+        items.extend([&recognize as &dyn IsMenuItem, &toggle, &quit]);
+        let menu = Menu::with_items(&items)?;
         let (w, h) = png.dimensions();
         let icon = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(png.clone().into_raw(), w, h)?)

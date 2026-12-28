@@ -6,7 +6,7 @@ use egui::epaint::{Mesh, Vertex};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Painter, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
-use crate::lyrics::Line;
+use crate::lyrics::{Line, Part};
 
 /// Words not sung yet: see-through, so the white filling them stands out.
 const DIM: Color32 = Color32::from_rgba_premultiplied(158, 158, 158, 158);
@@ -44,9 +44,25 @@ pub fn sung(line: &Line, next: Option<i32>) -> Sung {
         }
         text.chars().count() - before
     };
-    let main: Vec<_> = line.parts.iter().filter(|p| !p.bg && !p.text.trim().is_empty()).collect();
-    if main.iter().any(|p| p.dur > 0) {
-        let units: Vec<Unit> = main.iter().map(|p| Unit { t: (f64::from(p.start - line.start) / 1000.0).max(0.0), d: (f64::from(p.dur) / 1000.0).max(0.05), chars: add(&p.text) }).collect();
+    let blank = |p: &Part| p.text.trim().is_empty();
+    if line.parts.iter().any(|p| !p.bg && p.dur > 0 && !blank(p)) {
+        let mut units: Vec<Unit> = Vec::with_capacity(line.parts.len());
+        for p in line.parts.iter().filter(|p| !p.bg) {
+            let chars = add(&p.text);
+            if !blank(p) {
+                units.push(Unit { t: (f64::from(p.start - line.start) / 1000.0).max(0.0), d: (f64::from(p.dur) / 1000.0).max(0.05), chars });
+            } else if let Some(before) = units.last_mut() {
+                // TTML has the space between two words as a part of its own: it's the first one's.
+                before.chars += chars;
+            }
+        }
+        // None after the last word, which would put the line off its middle.
+        if text.ends_with(' ') {
+            text.pop();
+            if let Some(last) = units.last_mut() {
+                last.chars -= 1;
+            }
+        }
         let dur = units.iter().map(|u| u.t + u.d).fold(0.3, f64::max);
         return Sung { text, units, dur };
     }
@@ -250,7 +266,6 @@ fn quad(mesh: &mut Mesh, r: Rect, uv: Rect, cuts: [f32; 2], color: impl Fn(f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::Part;
 
     fn part(start: i32, dur: i32, text: &str, bg: bool) -> Part {
         Part { start, dur, text: text.into(), bg }
@@ -263,6 +278,16 @@ mod tests {
         assert_eq!(s.text, "Hello you");
         assert_eq!(s.units.iter().map(|u| u.chars).collect::<Vec<_>>(), [3, 3, 3]);
         assert!((s.units[2].t - 0.6).abs() < 1e-9 && (s.dur - 0.9).abs() < 1e-9);
+    }
+
+    /// As `parse_ttml` gives them.
+    #[test]
+    fn a_space_between_two_words_goes_with_the_first() {
+        let parts = vec![part(1000, 0, "\n  ", false), part(1000, 300, "Hello", false), part(1300, 0, " ", false), part(1300, 200, "my", false), part(1500, 0, "\n    ", false), part(1500, 300, "world", false), part(1500, 300, "(ooh)", true), part(1800, 0, " ", false)];
+        let s = sung(&Line { start: 1000, dur: 800, parts, ..Default::default() }, Some(5000));
+        assert_eq!(s.text, "Hello my world");
+        assert_eq!(s.units.iter().map(|u| u.chars).collect::<Vec<_>>(), [6, 3, 5]);
+        assert!((s.units[1].t - 0.3).abs() < 1e-9 && (s.units[2].t - 0.5).abs() < 1e-9);
     }
 
     #[test]
