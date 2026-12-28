@@ -4399,10 +4399,15 @@ mod art_handover_tests {
 
 /// Whether this is the installed or the portable app, or the .deb, the .rpm, the Arch
 /// package or a Flatpak (which only say a new version is out): updates only apply there.
+/// Not to a copy the release workflow didn't build, wherever it's put: the release would
+/// replace it, and what was changed in it.
 /// It can't change while running, and the check touches the disk, so it runs once.
 fn updatable() -> bool {
     static UPDATABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *UPDATABLE.get_or_init(|| crate::update::installed() || crate::update::portable_dir().is_some() || crate::update::packaged())
+    *UPDATABLE.get_or_init(|| {
+        let released = crate::update::release_build() || std::env::var_os("YTM_UPDATE_FORCE").is_some();
+        released && (crate::update::installed() || crate::update::portable_dir().is_some() || crate::update::packaged())
+    })
 }
 
 pub fn fmt_time(secs: u32) -> String {
