@@ -160,11 +160,13 @@ impl Client {
         let ask: Vec<usize> = (0..uniq.len()).filter(|&i| translate || (roman[i].is_none() && non_latin(uniq[i]))).collect();
         if !ask.is_empty() {
             let texts: Vec<&str> = ask.iter().map(|&i| uniq[i]).collect();
-            let answer = if crate::lyrics::unison_resting() {
+            /// Of its translations alone: its lyrics may be fine.
+            static UNISON: crate::lyrics::Rest = crate::lyrics::Rest::new();
+            let answer = if UNISON.resting() {
                 Err(anyhow::anyhow!("not asked, it failed a while ago"))
             } else {
                 let answer = self.unison(&texts, lang, target).await;
-                crate::lyrics::unison_answered(answer.is_ok());
+                UNISON.answered(answer.is_ok());
                 answer
             };
             match answer {
