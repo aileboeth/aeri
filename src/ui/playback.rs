@@ -1331,8 +1331,11 @@ impl App {
 
     /// Lyrics are on screen: now playing on them (or on a video, with its line), or the
     /// mini player in its lyrics mode. The mini player is the window itself, so neither
-    /// shows while it's minimized or in the tray.
+    /// shows while it's minimized or in the tray. The desktop lyrics do.
     pub(super) fn lyrics_on_screen(&self) -> bool {
+        if super::desktop_lyrics::showing(self) {
+            return true;
+        }
         if self.window_hidden || self.current().is_none() {
             return false;
         }
@@ -1352,7 +1355,8 @@ impl App {
         if playing && !heard && self.lyrics_ask.waiting() {
             ctx.request_repaint_after(super::lyrics_ask::STALLED);
         }
-        let seen = super::lyrics_ask::Seen { on_screen: self.lyrics_on_screen(), hidden: self.window_hidden, playing: heard };
+        let on_screen = self.lyrics_on_screen();
+        let seen = super::lyrics_ask::Seen { on_screen, hidden: self.window_hidden && !on_screen, playing: heard };
         match self.lyrics_ask.poll(now, seen) {
             super::lyrics_ask::Due::Now(track) => {
                 log::debug!("lyrics: asking for {} (on screen: {}, playing: {})", track.id, seen.on_screen, seen.playing);

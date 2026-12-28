@@ -22,7 +22,7 @@ use crate::theme::{self, icon};
 // Decisions that are easy to change.
 
 /// The window the first time, in points.
-const SIZE: Vec2 = vec2(860.0, 120.0);
+const SIZE: Vec2 = vec2(860.0, 0.0);
 const MIN_SIZE: Vec2 = vec2(320.0, 64.0);
 /// Above the work area's bottom, the first time: clear of a taskbar or dock.
 const BOTTOM_GAP: f32 = 80.0;
@@ -35,6 +35,13 @@ const TEXT_BUTTON_STEP: f32 = 2.0;
 const RADIUS: f32 = 14.0;
 /// Its sides, where a drag resizes the window.
 const EDGE: f32 = 8.0;
+/// The least height that shows a line whole that takes two rows, and its translation, at
+/// `text` points. What isn't used of it is see-through.
+fn height_for(text: f32) -> f32 {
+    (text * 5.0 + 12.0).ceil().max(MIN_SIZE.y)
+}
+/// Around a line, above and below: room for its glow and outline.
+const LINE_PAD: f32 = 6.0;
 /// After the pointer leaves, the frame stays this long, in seconds.
 const LINGER: f64 = 0.6;
 
@@ -66,6 +73,10 @@ pub(super) struct DesktopLyrics {
     opened: Option<(Option<Pos2>, Vec2)>,
     view: karaoke::View,
     key: u64,
+    /// The sung line's height, with its translation: the lines around it are cut off there.
+    line_h: f32,
+    #[cfg(windows)]
+    window: native::Window,
     /// When the pointer was last on it, in egui's time.
     hovered_at: f64,
 }
@@ -86,6 +97,9 @@ impl DesktopLyrics {
             opened: None,
             view: karaoke::View::default(),
             key: 0,
+            line_h: 0.0,
+            #[cfg(windows)]
+            window: Default::default(),
             hovered_at: f64::NEG_INFINITY,
         }
     }
@@ -112,14 +126,24 @@ pub fn available() -> bool {
     crate::renderer::active() == crate::renderer::Renderer::OpenGl
 }
 
+/// The lyrics' window is up, whatever the app's own is doing.
+pub(super) fn showing(app: &App) -> bool {
+    app.desktop_lyrics.on && available() && app.current().is_some()
+}
+
 /// The lyrics' window. From `App::ui`, before the hidden window's early return: it stays
 /// up with the app in the tray or minimized.
 pub(super) fn show(app: &mut App, ctx: &egui::Context) {
-    if !app.desktop_lyrics.on || !available() || app.current().is_none() {
+    if !showing(app) {
         app.desktop_lyrics.opened = None;
+        #[cfg(windows)]
+        {
+            app.desktop_lyrics.window = Default::default();
+        }
         return;
     }
     let d = &mut app.desktop_lyrics;
+    d.size.y = d.size.y.max(height_for(d.text));
     let (start, size) = *d.opened.get_or_insert_with(|| (d.place.or_else(|| first_place(ctx, d.size)), d.size));
     let mut builder = ViewportBuilder::default()
         .with_title(crate::tr!("settings-desktop-lyrics"))
@@ -137,11 +161,99 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     if let Some(p) = start {
         builder = builder.with_position(p);
     }
-    let animating = ctx.show_viewport_immediate(ViewportId::from_hash_of("desktop-lyrics"), builder, |ui, _| body(app, ui));
-    if animating {
-        // Repaints come from the app's window: an immediate viewport is drawn in its pass.
-        super::pace::repaint_after(ctx, Duration::from_millis(16));
+    let id = ViewportId::from_hash_of("desktop-lyrics");
+    let wait = ctx.show_viewport_immediate(id, builder, |ui, _| body(app, ui));
+    #[cfg(windows)]
+    app.desktop_lyrics.window.settle(crate::tr!("settings-desktop-lyrics"));
+    let Some(wait) = wait else { return };
+    if app.window_hidden {
+        // eframe holds a minimized or hidden window to 10 fps, and this one is drawn in its
+        // pass. Asked for by this one, which is in sight, the pass comes when it's due.
+        ctx.request_repaint_after_for(wait, id);
+    } else {
+        super::pace::repaint_after(ctx, wait);
     }
+}
+
+/// What egui has no way to ask of the window: no shadow, border or line along its top, which
+/// Windows gives a window without a frame and which would show around nothing; no place in
+/// Alt+Tab; and a click on it leaves the keyboard where it was.
+#[cfg(windows)]
+mod native {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SetWindowLongPtrW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+    use windows::core::{HSTRING, PCWSTR};
+
+    #[derive(Default)]
+    pub struct Window {
+        hwnd: Option<isize>,
+        /// The size its region was last cut to.
+        cut: (i32, i32),
+    }
+
+    impl Window {
+        /// Every frame: winit writes the styles anew when the window is locked or unlocked.
+        pub fn settle(&mut self, title: &str) {
+            let Some(h) = self.hwnd.or_else(|| find(title)) else { return };
+            let hwnd = HWND(h as *mut _);
+            let mut r = RECT::default();
+            // SAFETY: the app's own window, on its own thread; it's closed only by the app no
+            // longer showing it, which forgets `hwnd`. The attributes point to values here, and
+            // once set, the system owns the region.
+            unsafe {
+                if self.hwnd.is_none() {
+                    self.hwnd = Some(h);
+                    let (policy, border, corners) = (DWMNCRP_DISABLED, DWMWA_COLOR_NONE, DWMWCP_DONOTROUND);
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy as *const _ as *const _, size_of_val(&policy) as u32);
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, size_of_val(&border) as u32);
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const _, size_of_val(&corners) as u32);
+                }
+                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let want = style & !(WS_EX_APPWINDOW.0 as isize) | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
+                if style != want {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+                }
+                if GetWindowRect(hwnd, &mut r).is_ok() && self.cut != (r.right - r.left, r.bottom - r.top) {
+                    self.cut = (r.right - r.left, r.bottom - r.top);
+                    // Its top row of pixels isn't the app's to draw on.
+                    SetWindowRgn(hwnd, Some(CreateRectRgn(0, 1, self.cut.0, self.cut.1)), true);
+                }
+            }
+        }
+    }
+
+    /// This app's window called `title`.
+    fn find(title: &str) -> Option<isize> {
+        let title = HSTRING::from(title);
+        let mut after = None;
+        // SAFETY: plain lookups; `title` outlives them.
+        unsafe {
+            loop {
+                let h = FindWindowExW(None, after, PCWSTR::null(), &title).ok()?;
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid == GetCurrentProcessId() {
+                    return Some(h.0 as isize);
+                }
+                after = Some(h);
+            }
+        }
+    }
+}
+
+/// Between frames while something moves.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// When a line that isn't up yet is looked at again: as it starts, but not so often that
+/// it's drawn for nothing, nor so late that a seek goes unseen. `speed`: how much song goes
+/// by each second.
+fn until_next(lyrics: &crate::lyrics::Lyrics, t_ms: i32, speed: f64) -> Duration {
+    let next = lyrics.lines.iter().map(|l| l.start).filter(|s| *s > t_ms).min();
+    let ms = next.map_or(f64::INFINITY, |s| f64::from(s - t_ms) / speed.max(0.1));
+    Duration::from_secs_f64((ms / 1000.0).clamp(0.05, 0.5))
 }
 
 /// Centered above the work area's bottom.
@@ -153,8 +265,8 @@ fn first_place(ctx: &egui::Context, size: Vec2) -> Option<Pos2> {
     Some(pos2(area.center().x - size.x / 2.0, area.bottom() - size.y - BOTTOM_GAP))
 }
 
-/// Draws the window's contents. Returns whether it's moving and wants frames.
-fn body(app: &mut App, ui: &mut Ui) -> bool {
+/// Draws the window's contents. Returns when it wants to be drawn again, if it does.
+fn body(app: &mut App, ui: &mut Ui) -> Option<Duration> {
     let ctx = ui.ctx().clone();
     let r = ctx.content_rect();
     let now = ctx.input(|i| i.time);
@@ -167,6 +279,11 @@ fn body(app: &mut App, ui: &mut Ui) -> bool {
     }
     if let Some(i) = ctx.input(|i| i.viewport().inner_rect).filter(|i| i.width() >= MIN_SIZE.x * 0.5) {
         app.desktop_lyrics.size = i.size();
+        // The text was made larger, or its sides dragged in too far.
+        let least = height_for(app.desktop_lyrics.text);
+        if i.height() < least - 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(i.width(), least)));
+        }
     }
 
     let locked = app.desktop_lyrics.locked;
@@ -196,11 +313,11 @@ fn body(app: &mut App, ui: &mut Ui) -> bool {
         }
     }
     let lines = r.shrink2(vec2(28.0, 6.0));
-    let animating = lyric(app, ui, lines, now);
+    let wait = lyric(app, ui, lines, now);
     if !locked && frame > 0.01 {
         buttons(app, ui, r, frame);
     }
-    animating || (frame > 0.0 && frame < 1.0)
+    if frame > 0.0 && frame < 1.0 { Some(FRAME) } else { wait }
 }
 
 /// Unlocked: its background drags the window, its sides resize it.
@@ -268,23 +385,26 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
 
 /// The line being sung, with the same word-by-word sweep as the mini player's pill.
 /// Before the first line (and for a song without synced lyrics) the song's name, dimmed.
-fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
+/// Returns when it wants to be drawn again, if it does.
+fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> Option<Duration> {
     let size = app.desktop_lyrics.text.round();
     let playing = app.playing();
     let pos = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
-    let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
+    let speed = f64::from(app.audio.status.speed());
+    let pos = app.lyric_clock.tick(pos, playing, now, speed);
     // The fields one by one, not `app`'s methods: the lyrics stay borrowed while the view,
     // beside them, changes.
     let synced = app.lyrics.as_ref().and_then(|(id, set)| Some((id, set.get(app.lyric_prefs.choose(id, set)?)?)));
     let Some((id, lyrics)) = synced.filter(|(_, l)| l.sync != crate::lyrics::Sync::None) else {
         name(app, ui, area, size);
-        return false;
+        return None;
     };
     let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let t_ms = (t * 1000.0) as i32;
     if !lyrics.lines.iter().any(|l| !l.instrumental && !l.text.trim().is_empty() && l.start <= t_ms) {
+        let wait = playing.then(|| until_next(lyrics, t_ms, speed));
         name(app, ui, area, size);
-        return false;
+        return wait;
     }
     // Its translation under it, while Now playing shows those.
     let language = lyrics.language.as_deref();
@@ -303,10 +423,14 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
     if app.desktop_lyrics.key != key {
         app.desktop_lyrics.key = key;
         app.desktop_lyrics.view.reset();
+        app.desktop_lyrics.line_h = 0.0;
     }
+    // Only the line being sung: those around it are cut off where its height ends, and
+    // roll in and out there.
+    let h = Some(app.desktop_lyrics.line_h).filter(|h| *h > 0.0).map_or(area.height(), |h| h.min(area.height()));
+    let h = ui.ctx().animate_value_with_time(egui::Id::unique(("desktop-lyrics-band", key)), h, 0.2);
     let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
-    line_ui.set_clip_rect(area);
-    let lucid = crate::preset::get("lucid");
+    line_ui.set_clip_rect(Rect::from_center_size(area.center(), vec2(area.width(), h)));
     let frame = karaoke::Frame {
         lyrics,
         key,
@@ -318,7 +442,7 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
         now,
         rect: area,
         style: style(),
-        accent: crate::preset::hex(&lucid.accent).unwrap_or(Color32::WHITE),
+        accent: Color32::WHITE,
         centered: true,
         own: karaoke::Own {
             scale: 1.0,
@@ -326,7 +450,7 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
             deco_scale: 1.0,
             size: Some(size),
             anchor: Some(0.5),
-            padding: Some(0.0),
+            padding: Some(LINE_PAD),
             ink: None,
             follow: true,
             active_row: true,
@@ -339,10 +463,11 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
         soft: false,
         copy_menu: false,
     };
-    let mut view = std::mem::take(&mut app.desktop_lyrics.view);
-    let out = view.show(&mut line_ui, frame);
-    app.desktop_lyrics.view = view;
-    out.animating
+    let out = app.desktop_lyrics.view.show(&mut line_ui, frame);
+    if out.active_h > 0.0 {
+        app.desktop_lyrics.line_h = out.active_h;
+    }
+    if out.animating { Some(FRAME) } else { playing.then(|| until_next(lyrics, t_ms, speed)) }
 }
 
 /// The outline's width for text `size` points: thin enough to keep the letters open.
@@ -350,11 +475,13 @@ fn outline_width(size: f32) -> f32 {
     (size * 0.05).clamp(1.0, 3.0)
 }
 
-/// Lucid's look, with a shadow under the words so they read over a light window too.
+/// The mini player pill's look, with a shadow under the words and the unsung ones brighter,
+/// so they read over any window.
 fn style() -> &'static crate::preset::LyricStyle {
     static STYLE: std::sync::OnceLock<crate::preset::LyricStyle> = std::sync::OnceLock::new();
     STYLE.get_or_init(|| {
-        let mut s = crate::preset::get("lucid").lyrics.clone();
+        let mut s = crate::preset::pill_lyrics().clone();
+        s.dim_alpha = s.dim_alpha.max(0.55);
         s.word_shadow = Some([1.5, 0.85]);
         s.word_shadow_unsung = true;
         s

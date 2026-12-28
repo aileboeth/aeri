@@ -2348,7 +2348,15 @@ impl View {
                                 // `--blyrics-translated-color`, or the theme's own; the mini card's ink
                                 // when it has one. Drawn through the line's transform at the one
                                 // laid-out size.
-                                let (colour, alpha, _) = if d.roman { cfg.roman } else { cfg.trans };
+                                let (colour, mut alpha, _) = if d.roman { cfg.roman } else { cfg.trans };
+                                if cfg.outline > 0.0 {
+                                    // As around the words, and over it the text whole: see-through,
+                                    // the outline would darken it.
+                                    alpha = alpha.max(0.95);
+                                    for around in outline_around(cfg.outline * 0.8) {
+                                        paint_galley(&painter, &g, d.rect.min + d.inset + around, &dxf, theme::shade(OUTLINE_ALPHA * a), atlas);
+                                    }
+                                }
                                 paint_galley(&painter, &g, d.rect.min + d.inset, &dxf, theme::with_alpha(colour, alpha * a), atlas);
                             }
                         }
@@ -2566,6 +2574,14 @@ fn fade_shape(edge: &EdgeFade, shape: &mut Shape) {
         Shape::Vec(v) => v.iter_mut().for_each(|s| fade_shape(edge, s)),
         _ => {}
     }
+}
+
+/// How dark an outline is.
+const OUTLINE_ALPHA: f32 = 0.9;
+
+/// Where the copies of a glyph go that make its outline, `width` points wide.
+fn outline_around(width: f32) -> impl Iterator<Item = Vec2> {
+    (0..8).map(move |i| Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * width)
 }
 
 /// A laid-out galley drawn through a line transform, as glyph quads on the font texture.
@@ -3028,10 +3044,8 @@ fn paint_words(
         let dim_c = if w.bg { dim * cfg.bg_alpha } else { dim } * opacity;
         // The outline: dark copies all around, under everything else the word has.
         if cfg.outline > 0.0 {
-            let c = theme::shade(0.9 * opacity * if w.bg { cfg.bg_alpha } else { 1.0 });
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let d = vec2(a.cos(), a.sin()) * cfg.outline;
+            let c = theme::shade(OUTLINE_ALPHA * opacity * if w.bg { cfg.bg_alpha } else { 1.0 });
+            for d in outline_around(cfg.outline) {
                 for q in quads {
                     push_quad(&mut base, xf.rect(q.rect.translate(d)), q.uv, c, |_| 1.0, &no_cut);
                 }
