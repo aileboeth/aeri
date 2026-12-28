@@ -3062,6 +3062,7 @@ impl eframe::App for App {
         self.window_hidden = self.in_tray || minimized || self.occluded;
         self.save_hidden(ctx, frame);
         self.trim_hidden(ctx);
+        desktop_lyrics::open_while_hidden(self, ctx);
         comments::sweep_gifs();
         self.ask_lyrics(ctx);
         self.sync_spectrum();

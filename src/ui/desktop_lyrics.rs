@@ -131,6 +131,16 @@ pub(super) fn showing(app: &App) -> bool {
     app.desktop_lyrics.on && available() && app.current().is_some()
 }
 
+/// From `App::logic`: with every window hidden, eframe runs no `ui`, so this one would never
+/// open for a song started from the tray. One pass is asked for; once it's open, it's in
+/// sight, and the passes go on by themselves.
+pub(super) fn open_while_hidden(app: &App, ctx: &egui::Context) {
+    if app.window_hidden && showing(app) && app.desktop_lyrics.opened.is_none() {
+        ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
+    }
+}
+
 /// The lyrics' window. From `App::ui`, before the hidden window's early return: it stays
 /// up with the app in the tray or minimized.
 pub(super) fn show(app: &mut App, ctx: &egui::Context) {
