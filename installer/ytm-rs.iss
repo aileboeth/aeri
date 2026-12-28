@@ -175,6 +175,10 @@ begin
     SaveStringsToUTF8FileWithoutBOM(Told, [DataDir('')], False);
   if (CompareText(DataDir(''), LastDataDir) <> 0) and FileExists(LastDataDir + '\app.ron') and not FileExists(DataDir('') + '\app.ron') then
     Exec(ExpandConstant('{sys}\robocopy.exe'), '"' + LastDataDir + '" "' + DataDir('') + '" /E /R:1 /W:1 /XD "' + LastDataDir + '\updates"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // Nothing saved yet, installed in Chinese: the app starts in it as well, whatever Windows is
+  // shown in, with translations into it and the desktop lyrics on.
+  if (ActiveLanguage = 'zh') and not FileExists(DataDir('') + '\app.ron') and ForceDirectories(DataDir('')) then
+    SaveStringToFile(DataDir('') + '\app.ron', '{"language":"zh-CN","lyric_lang":"zh-CN","show_trans":"1","desktop_lyrics":"1"}', False);
 end;
 
 // The icon for the app's shortcuts: the one picked in Settings › App icon (the app saves its
