@@ -188,6 +188,8 @@ struct Cfg {
     fill: Fill,
     /// Only the row being sung can light, filling word by word (the pill).
     active_row: bool,
+    /// A dark outline around every word, this wide in points (0: none).
+    outline: f32,
     wave: LetterWave,
     wobble: bool,
     wobble_secs: f64,
@@ -394,6 +396,7 @@ impl Cfg {
             centered,
             fill: s.fill,
             active_row: own.active_row,
+            outline: own.outline,
             wave: s.letter_wave,
             wobble: s.wobble,
             wobble_secs: s.wobble_secs.max(0.001) as f64,
@@ -1422,6 +1425,7 @@ struct CfgKey {
     line_padding: Option<u32>,
     ink: Option<Color32>,
     active_row: bool,
+    outline: u32,
     weight: Option<Weight>,
     centered: bool,
     fullscreen: bool,
@@ -1482,11 +1486,14 @@ pub struct Own {
     /// Light only the row being sung, with its words filling as they are sung (the pill).
     pub active_row: bool,
     pub next_line: bool,
+    /// A dark outline around every word, this wide in points (0: none), so the lines
+    /// read over anything (the desktop lyrics, over other apps).
+    pub outline: f32,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, next_line: false }
+        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, next_line: false, outline: 0.0 }
     }
 }
 
@@ -1596,6 +1603,7 @@ impl View {
             line_padding: f.own.padding.map(f32::to_bits),
             ink: f.own.ink,
             active_row: f.own.active_row,
+            outline: f.own.outline.to_bits(),
             weight: f.own.weight,
             centered: f.centered,
             fullscreen: f.fullscreen,
@@ -3018,6 +3026,17 @@ fn paint_words(
         word_glyphs(ctx, w, lit, cfg, wob, atlas, &mut scratch[wi].0);
         let quads = &scratch[wi].0;
         let dim_c = if w.bg { dim * cfg.bg_alpha } else { dim } * opacity;
+        // The outline: dark copies all around, under everything else the word has.
+        if cfg.outline > 0.0 {
+            let c = theme::shade(0.9 * opacity * if w.bg { cfg.bg_alpha } else { 1.0 });
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let d = vec2(a.cos(), a.sin()) * cfg.outline;
+                for q in quads {
+                    push_quad(&mut base, xf.rect(q.rect.translate(d)), q.uv, c, |_| 1.0, &no_cut);
+                }
+            }
+        }
         // A soft shadow: two faint copies, so it's no more than a little extra geometry.
         // On words not yet lit, in a theme that keeps it off lit ones.
         let shadowed = !cfg.shadow_unsung || lit.t < w.start || !lit.live;

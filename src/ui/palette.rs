@@ -65,6 +65,8 @@ enum Act {
     Jam,
     NewPlaylist,
     Recognize,
+    DesktopLyrics,
+    DesktopLyricsLock,
     // The playing song's, as its menu has them: for whatever plays when it runs.
     AddToPlaylist,
     /// Or Remove dislike.
@@ -83,7 +85,7 @@ impl Act {
     fn changes_things(self) -> bool {
         !matches!(
             self,
-            Self::Lyrics | Self::Queue | Self::Mini | Self::FullScreen | Self::NewPlaylist | Self::AddToPlaylist | Self::Artist | Self::Album | Self::CopyLink | Self::SongInfo
+            Self::Lyrics | Self::DesktopLyrics | Self::DesktopLyricsLock | Self::Queue | Self::Mini | Self::FullScreen | Self::NewPlaylist | Self::AddToPlaylist | Self::Artist | Self::Album | Self::CopyLink | Self::SongInfo
         )
     }
 }
@@ -332,6 +334,14 @@ fn entries(app: &App) -> Vec<Entry> {
         (true, false) => crate::tr!("jam-leave"),
     };
     add(Group::Actions, act(Act::Jam), jam, "", icon::USERS);
+    if super::desktop_lyrics::available() {
+        let label = if app.desktop_lyrics.on { crate::tr!("desktop-lyrics-hide") } else { crate::tr!("desktop-lyrics-show") };
+        add(Group::Actions, act(Act::DesktopLyrics), label, "", icon::MIC_VOCAL);
+        if app.desktop_lyrics.on {
+            let (label, glyph) = if app.desktop_lyrics.locked { (crate::tr!("desktop-lyrics-unlock"), icon::PIN_OFF) } else { (crate::tr!("desktop-lyrics-lock"), icon::PIN) };
+            add(Group::Actions, act(Act::DesktopLyricsLock), label, "", glyph);
+        }
+    }
     add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
     if app.logged_in {
         add(Group::Actions, act(Act::NewPlaylist), crate::tr!("ui-new-playlist"), "", icon::LIST_PLUS);
@@ -781,6 +791,8 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
             }
             Act::NewPlaylist => app.actions.push(Action::NewPlaylist(Vec::new())),
             Act::Recognize => super::recognize::start(app),
+            Act::DesktopLyrics => app.desktop_lyrics.on = !app.desktop_lyrics.on,
+            Act::DesktopLyricsLock => app.desktop_lyrics.locked = !app.desktop_lyrics.locked,
             Act::AddToPlaylist | Act::Dislike | Act::Artist | Act::Album | Act::CopyLink | Act::SongInfo | Act::Download | Act::Radio => {
                 // The song playing now: another may have started since the palette opened.
                 let Some(t) = app.playing_track().cloned() else { return };
