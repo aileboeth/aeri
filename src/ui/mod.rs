@@ -1550,15 +1550,13 @@ impl App {
         language: Option<String>,
     ) -> Self {
         let saved = move |k: &str| storage.and_then(|s| s.get_string(k));
-        // Once, a copy that has the app's own look takes this fork's, and one shown in Chinese
-        // the songs' and artists' Chinese names (YouTube Music has "李荣浩" as "Ronghao Li" in
-        // English). Picked again after that, the others stay.
-        let (ours, chinese) = (saved("own_look").is_none(), crate::i18n::current().starts_with("zh"));
+        // Once, a copy that has the app's own look takes this fork's. Picked again after that,
+        // the app's own stays.
+        let ours = saved("own_look").is_none();
         let get = move |k: &str| {
             let v = saved(k);
             match k {
                 "theme" if ours && v.as_deref().is_none_or(|t| crate::preset::current_id(t) == crate::preset::DEFAULT_ID) => Some("veya".to_owned()),
-                "content_language" if ours && chinese && v.as_deref().is_none_or(|l| l == "en") => Some(crate::i18n::current()),
                 _ => v,
             }
         };
