@@ -25,6 +25,11 @@ pub enum Cmd {
     Next,
     Prev,
     Recognize,
+    /// Desktop lyrics on or off, and locked or not.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Lyrics,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    LockLyrics,
     Quit,
 }
 
@@ -168,6 +173,12 @@ impl Tray {
         self.icon.set_shown(shown);
         #[cfg(target_os = "linux")]
         let _ = self.changes.send(Box::new(move |t| t.shown = shown));
+    }
+
+    /// Whether the desktop lyrics are on, and locked: the menu's ticks.
+    #[cfg(not(target_os = "linux"))]
+    pub fn set_lyrics(&self, on: bool, locked: bool) {
+        self.icon.set_lyrics(on, locked);
     }
 
     /// The song (title and artists) in the menu and the tooltip, and "Pause" while it plays.
@@ -350,7 +361,7 @@ pub fn finish_interaction() {
 mod desktop {
     use std::sync::Once;
 
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     use super::{Cmd, Now, interact, menu_song, push, tooltip, tray_image};
@@ -364,9 +375,23 @@ mod desktop {
         next: MenuItem,
         prev: MenuItem,
         toggle: MenuItem,
+        lyrics: CheckMenuItem,
+        lock: CheckMenuItem,
     }
 
     impl Icon {
+        pub fn set_lyrics(&self, on: bool, locked: bool) {
+            // The system ticks an item as it's clicked: set only where it isn't right.
+            for (item, on) in [(&self.lyrics, on), (&self.lock, locked)] {
+                if item.is_checked() != on {
+                    item.set_checked(on);
+                }
+            }
+            if self.lock.is_enabled() != on {
+                self.lock.set_enabled(on);
+            }
+        }
+
         pub fn set_shown(&self, shown: bool) {
             self.toggle.set_text(if shown { crate::tr!("window-tray-hide") } else { crate::tr!("window-tray-show") });
         }
@@ -411,6 +436,8 @@ mod desktop {
                 "prev" => push(Cmd::Prev, &wake),
                 "recognize" => push(Cmd::Recognize, &wake),
                 "toggle" => push(Cmd::Toggle, &wake),
+                "lyrics" => push(Cmd::Lyrics, &wake),
+                "lock" => push(Cmd::LockLyrics, &wake),
                 "quit" => push(Cmd::Quit, &wake),
                 _ => {}
             }));
@@ -421,11 +448,16 @@ mod desktop {
         let next = MenuItem::with_id("next", crate::tr!("ui-next"), false, None);
         let prev = MenuItem::with_id("prev", crate::tr!("ui-previous"), false, None);
         let toggle = MenuItem::with_id("toggle", crate::tr!("window-tray-show"), true, None);
+        let lyrics = CheckMenuItem::with_id("lyrics", crate::tr!("settings-desktop-lyrics"), true, false, None);
+        let lock = CheckMenuItem::with_id("lock", crate::tr!("desktop-lyrics-lock"), false, false, None);
         let menu = Menu::with_items(&[
             &song,
             &play,
             &next,
             &prev,
+            &PredefinedMenuItem::separator(),
+            &lyrics,
+            &lock,
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("recognize", crate::tr!("recognize-song"), true, None),
             &toggle,
@@ -438,7 +470,7 @@ mod desktop {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()?;
-        Ok(Icon { icon, png, song, play, next, prev, toggle })
+        Ok(Icon { icon, png, song, play, next, prev, toggle, lyrics, lock })
     }
 }
 

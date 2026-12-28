@@ -574,6 +574,8 @@ impl App {
                 crate::tray::Cmd::Next => self.next(),
                 crate::tray::Cmd::Prev => self.prev(),
                 crate::tray::Cmd::Recognize => super::recognize::toggle(self),
+                crate::tray::Cmd::Lyrics => self.desktop_lyrics.on = !self.desktop_lyrics.on,
+                crate::tray::Cmd::LockLyrics => self.desktop_lyrics.locked = !self.desktop_lyrics.locked,
                 crate::tray::Cmd::Quit => self.quit(ctx),
             }
         }
@@ -593,6 +595,8 @@ impl App {
         let song = self.current().map(|t| (t.title.clone(), t.artist_line()));
         if let Some(t) = &mut self.tray {
             t.set_shown(shown);
+            #[cfg(not(target_os = "linux"))]
+            t.set_lyrics(self.desktop_lyrics.on, self.desktop_lyrics.locked);
             t.set_now(song.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())), playing);
         }
     }

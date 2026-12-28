@@ -316,7 +316,7 @@ settings-desktop-lyrics = 桌面歌词
 settings-desktop-lyrics-restart-desc = 桌面歌词将在下次启动时显示。
 settings-desktop-lyrics-lock = 锁定位置
 settings-desktop-lyrics-size = 字号
-settings-desktop-lyrics-outline = 文字描边
+settings-desktop-lyrics-outline = 加粗描边
 settings-desktop-lyrics-points = { $size } 磅
 desktop-lyrics-size-reset = 双击恢复默认字号。
 desktop-lyrics-show = 显示桌面歌词
@@ -325,6 +325,27 @@ desktop-lyrics-lock = 锁定桌面歌词
 desktop-lyrics-unlock = 解锁桌面歌词
 desktop-lyrics-smaller = 缩小文字
 desktop-lyrics-larger = 放大文字
+desktop-lyrics-single = 单行
+desktop-lyrics-double = 双行
+desktop-lyrics-lines-tip = 单行带翻译，或两行轮流唱
+desktop-lyrics-center = 居中
+desktop-lyrics-left = 居左
+desktop-lyrics-right = 居右
+desktop-lyrics-align-tip = 对齐方式
+desktop-lyrics-aurora = 极光
+desktop-lyrics-white = 白色
+desktop-lyrics-gold = 金色
+desktop-lyrics-pink = 粉色
+desktop-lyrics-color-tip = 唱过的字的颜色
+desktop-lyrics-fill = 填色
+desktop-lyrics-bounce = 跳动
+desktop-lyrics-still = 静态
+desktop-lyrics-effect-tip = 动效：逐字填色、逐字跳动或静态
+desktop-lyrics-lock-short = 锁定
+desktop-lyrics-lock-tip = 锁定后鼠标会穿过歌词；把鼠标移到歌词上可以拖动或解锁
+desktop-lyrics-move = 拖动
+desktop-lyrics-move-tip = 按住拖动，移动后仍然锁定
+desktop-lyrics-unlock-short = 解锁
 
 ## Lyrics timing
 

@@ -354,8 +354,8 @@ settings-desktop-lyrics-restart-desc = Desktop lyrics show from the next start.
 # Clicks go through the lyrics to the window under them.
 settings-desktop-lyrics-lock = Lock in place
 settings-desktop-lyrics-size = Text size
-# A dark line around the letters, so they read over a white window too.
-settings-desktop-lyrics-outline = Text outline
+# A harder dark line around the letters, for a busy background.
+settings-desktop-lyrics-outline = Bold outline
 # A text size in points, such as "30 pt".
 settings-desktop-lyrics-points = { $size } pt
 desktop-lyrics-size-reset = Double-click to reset the text size.
@@ -366,6 +366,29 @@ desktop-lyrics-lock = Lock desktop lyrics
 desktop-lyrics-unlock = Unlock desktop lyrics
 desktop-lyrics-smaller = Smaller text
 desktop-lyrics-larger = Larger text
+# Short labels on the lyrics' bar. A click goes on to the next choice.
+desktop-lyrics-single = One line
+desktop-lyrics-double = Two lines
+desktop-lyrics-lines-tip = One line with its translation, or two sung in turn
+desktop-lyrics-center = Center
+desktop-lyrics-left = Left
+desktop-lyrics-right = Right
+desktop-lyrics-align-tip = Alignment
+desktop-lyrics-aurora = Aurora
+desktop-lyrics-white = White
+desktop-lyrics-gold = Gold
+desktop-lyrics-pink = Pink
+desktop-lyrics-color-tip = Color of the sung words
+desktop-lyrics-fill = Fill
+desktop-lyrics-bounce = Bounce
+desktop-lyrics-still = Still
+desktop-lyrics-effect-tip = What words do as they're sung: fill, hop or nothing
+desktop-lyrics-lock-short = Lock
+desktop-lyrics-lock-tip = Clicks go through the lyrics. Point at them to move or unlock them.
+# On the locked lyrics, while the pointer is on them.
+desktop-lyrics-move = Move
+desktop-lyrics-move-tip = Drag to move them; they stay locked
+desktop-lyrics-unlock-short = Unlock
 
 ## Lyrics timing
 
