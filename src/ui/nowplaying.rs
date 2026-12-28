@@ -89,7 +89,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             let behind = behind_panel(app, ui.ctx(), area, now);
             backdrop(app, ui, sheet, shown, now, behind);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            body(app, &mut child, now);
+            body(app, &mut child, rect, now);
             // A finger swiping down it closes it, as on the bar; not one dragging the
             // lyrics, the seek line or the window. After `body`, so those drags are known.
             if t >= 1.0 {
@@ -340,7 +340,8 @@ fn paint_fullbleed(ui: &Ui, area: Rect, song: &crate::model::Track, tint: Color3
     ui.painter().add(mesh);
 }
 
-fn body(app: &mut App, ui: &mut Ui, now: f64) {
+/// `sheet`: all there is over the player's bar, which a video fills.
+fn body(app: &mut App, ui: &mut Ui, sheet: Rect, now: f64) {
     let Some(track) = app.current().cloned() else { return };
     let look = app.look();
     let area = ui.max_rect();
@@ -383,13 +384,19 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     if app.fullscreen && under_pointer {
         super::pointer_hide::keep(ui.ctx());
     }
-    let quiet = header_quiet(ui.ctx(), app.fullscreen, under_pointer || focused || egui::Popup::is_any_open(ui.ctx()), now);
+    // Over a video it leaves as well: the picture has the header's place too.
+    let filled = video_mode && !(video_lyrics && app.np_tab == NpTab::Lyrics);
+    let quiet = header_quiet(ui.ctx(), app.fullscreen || filled, under_pointer || focused || egui::Popup::is_any_open(ui.ctx()), now);
     let shown_header = theme::anim_bool(ui.ctx(), "np-header-shown", !quiet, 0.3);
     let header = if look.now_playing.header_autohide { header.translate(vec2(0.0, -(header.height() + 20.0) * (1.0 - shown_header))) } else { header };
     if app.fullscreen && look.now_playing.fullscreen_progress_px > 0.0 {
         fullscreen_progress(app, ui, ui.ctx().content_rect(), look.now_playing.fullscreen_progress_px);
     }
-    np_content(app, ui, content, &track, video.as_ref(), video_lyrics, no_lyrics, now);
+    np_content(app, ui, content, filled.then_some((sheet, shown_header)), &track, video.as_ref(), video_lyrics, no_lyrics, now);
+    if filled && shown_header > 0.0 {
+        // For the header to read on a bright picture.
+        super::shell::vgradient(ui.painter(), Rect::from_min_size(sheet.min, vec2(sheet.width(), 96.0)), theme::shade(0.5 * shown_header), Color32::TRANSPARENT);
+    }
     // Keep the switch in place. Only give up its space while the sliding controls cover it.
     let switch_at = switch.then(|| song_video_switch_at(app, ui, header).0);
     // Its actions (like, download, share…) are for what's heard: a song version
@@ -419,17 +426,17 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     }
 }
 
-/// Whether full screen's header has left: nothing has moved for as long as the pointer takes to
+/// Whether the header has left, in full screen and over a video (`leaves`): nothing has moved for as long as the pointer takes to
 /// hide. While something holds it (`held`) it stays, and then for that long again.
-fn header_quiet(ctx: &egui::Context, fullscreen: bool, held: bool, now: f64) -> bool {
+fn header_quiet(ctx: &egui::Context, leaves: bool, held: bool, now: f64) -> bool {
     let id = egui::Id::unique("np-header-still-since");
     let moved = super::pointer_hide::stirred(ctx) || ctx.input(|i| !i.events.is_empty());
-    let since = ctx.data(|d| d.get_temp::<f64>(id)).filter(|_| fullscreen && !held && !moved).unwrap_or_else(|| {
+    let since = ctx.data(|d| d.get_temp::<f64>(id)).filter(|_| leaves && !held && !moved).unwrap_or_else(|| {
         ctx.data_mut(|d| d.insert_temp(id, now));
         now
     });
     let left = super::pointer_hide::STILL_SECS - (now - since);
-    if fullscreen && !held && left > 0.0 {
+    if leaves && !held && left > 0.0 {
         // An idle window draws nothing more by itself: come back when it's time.
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.02));
     }
@@ -868,9 +875,10 @@ pub fn note_beside_room(app: &mut App, ctx: &egui::Context) {
     app.np_beside_fits = beside_fits(app, ctx, np_rects(area, app.fullscreen).1);
 }
 
-/// What's under the header: the video, or the cover and the panel beside it.
+/// What's under the header: the video, or the cover and the panel beside it. `fill`: where a
+/// video that has all of the view goes, and how much of the header shows over it.
 #[allow(clippy::too_many_arguments)]
-fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::Track, video: Option<&crate::model::Track>, video_lyrics: bool, no_lyrics: bool, now: f64) {
+fn np_content(app: &mut App, ui: &mut Ui, content: Rect, fill: Option<(Rect, f32)>, track: &crate::model::Track, video: Option<&crate::model::Track>, video_lyrics: bool, no_lyrics: bool, now: f64) {
     use crate::preset::{Layout, Side};
     let look = app.look();
     let cs = &look.cover;
@@ -882,13 +890,13 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         if video_lyrics && app.np_tab == NpTab::Lyrics {
             let share = look.now_playing.video_panel_frac.map_or(0.63, |[win, full]| if app.fullscreen { full } else { win });
             let split = content.left() + content.width() * share;
-            video_stage(app, ui, Rect::from_min_max(content.min, pos2(split - 24.0, content.bottom())), video);
+            video_stage(app, ui, Rect::from_min_max(content.min, pos2(split - 24.0, content.bottom())), None, video);
             let r = Rect::from_min_max(pos2(split, content.top()), content.max);
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
             rui.set_clip_rect(r.intersect(ui.clip_rect()));
             lyrics_panel(app, &mut rui, r, now, false);
         } else {
-            video_stage(app, ui, content, video);
+            video_stage(app, ui, content, fill, video);
         }
         return;
     }
@@ -1863,8 +1871,21 @@ fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     }
 }
 
-/// The video as the whole view, with Up next or Comments beside it when that's open.
-fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::Track) {
+/// The most of a video's width or height that's cut for it to fill its place without bars.
+const MAX_CUT: f32 = 0.12;
+
+/// Where in `stage` a video `w` by `h` goes, and which part of it: all of the stage where that
+/// cuts little off its sides, else whole, with bars.
+fn fill_stage(stage: Rect, w: f32, h: f32) -> (Rect, Rect) {
+    let (x, y) = (stage.width() / w.max(1.0), stage.height() / h.max(1.0));
+    let scale = if x.min(y) >= x.max(y) * (1.0 - MAX_CUT) { x.max(y) } else { x.min(y) };
+    let part = vec2((stage.width() / (w * scale)).min(1.0), (stage.height() / (h * scale)).min(1.0));
+    (Rect::from_center_size(stage.center(), vec2(part.x * w * scale, part.y * h * scale)), Rect::from_center_size(pos2(0.5, 0.5), part))
+}
+
+/// The video as the whole view, with Up next or Comments beside it when that's open. `fill`
+/// (see [`np_content`]): edge to edge over the player's bar, with nothing under it.
+fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, fill: Option<(Rect, f32)>, track: &crate::model::Track) {
     let frame = video_frame(app, ui.ctx(), track);
     // Up next, Related or Comments: beside the video, or under it when there's no room.
     let comments = app.np_tab == NpTab::Comments && app.show_comments;
@@ -1872,7 +1893,10 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
     let side = app.np_tab == NpTab::UpNext || related || comments;
     let queue_w = if side && content.width() > 900.0 && !portrait_layout(ui.ctx(), content) { 360.0 } else { 0.0 };
     let queue_h = if side && queue_w == 0.0 { content.height() * 0.45 } else { 0.0 };
-    let stage = Rect::from_min_max(content.min, pos2(content.right() - queue_w, content.bottom() - queue_h));
+    let mut stage = Rect::from_min_max(content.min, pos2(content.right() - queue_w, content.bottom() - queue_h));
+    if let Some((sheet, _)) = fill {
+        stage = Rect::from_min_max(sheet.min, pos2(if queue_w > 0.0 { stage.right() } else { sheet.right() }, if queue_h > 0.0 { stage.bottom() } else { sheet.bottom() }));
+    }
     let (w, h) = frame.as_ref().map_or((16.0, 9.0), |t| (t.size()[0] as f32, t.size()[1] as f32));
     let room_w = match app.look().now_playing.video_max_frac.filter(|_| app.fullscreen) {
         Some(f) => stage.width() * f,
@@ -1883,18 +1907,40 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
     // In the middle of what's left over, with the title under it (the 64 kept for it): a
     // window taller than the video is wide leaves room above and below, not all below.
     let top = stage.top() + ((stage.height() - 64.0 - fit.y) / 2.0).max(0.0);
-    let picture = Rect::from_center_size(pos2(stage.center().x, top + fit.y / 2.0), fit);
+    let mut picture = Rect::from_center_size(pos2(stage.center().x, top + fit.y / 2.0), fit);
+    let mut part = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let look = app.look();
-    let radius = egui::CornerRadius::same(look.now_playing.video_radius.unwrap_or(look.cover.radius_pct.map_or(look.cover.radius, |p| p * fit.y)).clamp(0.0, 255.0) as u8);
+    let mut radius = egui::CornerRadius::same(look.now_playing.video_radius.unwrap_or(look.cover.radius_pct.map_or(look.cover.radius, |p| p * fit.y)).clamp(0.0, 255.0) as u8);
+    if fill.is_some() {
+        (picture, part) = fill_stage(stage, w, h);
+        radius = egui::CornerRadius::ZERO;
+        ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
+    }
     match &frame {
         Some(tex) => {
-            egui::Image::from_texture((tex.id(), fit)).corner_radius(radius).paint_at(ui, picture);
+            egui::Image::from_texture((tex.id(), picture.size())).uv(part).corner_radius(radius).paint_at(ui, picture);
         }
         None => video_placeholder(ui, picture, track, radius.nw as f32),
     }
-    let cover = named(ui.interact(picture, ui.scope_id().with(("video-playback", &track.id)), Sense::click()), if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Said, rather than a picture that stands still with the music going on.
+    let waiting = app.playing() && app.video.as_ref().is_some_and(|(_, player, _)| player.as_ref().is_none_or(|p| p.waiting() && !p.failed()));
+    if waiting {
+        ui.painter().circle_filled(picture.center(), 34.0, theme::shade(0.5));
+        egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(picture.center(), Vec2::splat(34.0)));
+    }
+    // The window's top still moves the window.
+    let target = if fill.is_some() { stage.with_min_y(content.top()) } else { picture };
+    let cover = named(ui.interact(target, ui.scope_id().with(("video-playback", &track.id)), Sense::click()), if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = theme::anim_bool(ui.ctx(), ("video-playback-hover", &track.id), cover.hovered(), 0.16);
-    if hover > 0.0 {
+    // Filling the view, only to play it again: over the picture for as long as the pointer rests
+    // there, it was in the way of it.
+    let button = match fill {
+        Some(_) if waiting => 0.0,
+        Some(_) => theme::anim_bool(ui.ctx(), ("video-paused", &track.id), !app.playing() && !app.buffering, 0.16),
+        None => hover,
+    };
+    if button > 0.0 {
+        let hover = button;
         ui.painter().circle_filled(picture.center(), 38.0, theme::shade(0.58 * hover));
         widgets::icon_at(ui, picture.center(), if app.playing() || app.buffering { icon::PAUSE } else { icon::PLAY }, 37.0, theme::with_alpha(Color32::WHITE, hover));
     }
@@ -1907,9 +1953,11 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
     }
     // Picture in picture at the video's top right while it's pointed at, full screen at
     // its bottom right.
-    if ui.rect_contains_pointer(picture) || hover > 0.0 {
-        let over = if ui.rect_contains_pointer(picture) { 1.0 } else { hover };
-        let pip = pos2(picture.right() - 30.0, picture.top() + 30.0);
+    let awake = fill.map_or(1.0, |(_, header)| header);
+    if awake > 0.0 && (ui.rect_contains_pointer(picture) || hover > 0.0) {
+        let over = awake * if ui.rect_contains_pointer(picture) { 1.0 } else { hover };
+        // Filling the view, beside the other one: the window's own buttons are at the top.
+        let pip = if fill.is_some() { pos2(picture.right() - 78.0, picture.bottom() - 30.0) } else { pos2(picture.right() - 30.0, picture.top() + 30.0) };
         if corner_button(ui, pip, icon::PICTURE_IN_PICTURE, &crate::tr!("player-with-shortcut", action = crate::tr!("player-pip"), key = "Ctrl+M"), over).clicked() {
             app.actions.push(Action::Mini(true));
         }
@@ -1922,7 +1970,8 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
     let np = &look.now_playing;
     let (title_px, artist_px) = (np.title_px.min(22.0), np.artist_px.min(15.0));
     let line = track.artist_line();
-    if np.shows_title(app.fullscreen) {
+    // Filling the view there's no room under it, and the player's bar has the song's name.
+    if fill.is_none() && np.shows_title(app.fullscreen) {
         let x_of = |text: &str, font: egui::FontId, ui: &Ui| match np.title_align {
             crate::preset::Align::Left => picture.left(),
             crate::preset::Align::Center => picture.center().x - widgets::galley(ui, text, font, Color32::WHITE, fit.x).size().x / 2.0,
@@ -3174,6 +3223,22 @@ mod tests {
         assert!(!hovered(500.0, 100.0, true));
         assert!(super::extras_hovered(Some(switch.center()), near, None, false));
         assert!(super::extras_hovered(Some(switch.center()), near, Some(switch.translate(vec2(0.0, 400.0))), false));
+    }
+
+    /// A video fills the window as it opens, and one of another shape shows whole.
+    #[test]
+    fn a_video_fills_its_place_unless_that_cuts_much() {
+        use egui::{Rect, Vec2, pos2, vec2};
+        let stage = Rect::from_min_size(pos2(10.0, 20.0), vec2(1200.0, 694.0));
+        let (picture, part) = super::fill_stage(stage, 1920.0, 1080.0);
+        assert!((picture.size() - stage.size()).length() < 0.01 && part.height() == 1.0 && part.width() > 0.96);
+        // Not stretched.
+        assert!((picture.width() / (part.width() * 1920.0) - picture.height() / (part.height() * 1080.0)).abs() < 1e-4);
+        for (w, h) in [(640.0, 480.0), (1080.0, 1920.0), (1920.0, 800.0)] {
+            let (picture, part) = super::fill_stage(stage, w, h);
+            assert_eq!(part.size(), Vec2::splat(1.0), "{w}x{h}");
+            assert!(stage.expand(0.01).contains_rect(picture) && (picture.width() / picture.height() - w / h).abs() < 0.01, "{w}x{h}");
+        }
     }
 
     #[test]

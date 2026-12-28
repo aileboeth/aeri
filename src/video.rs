@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BinaryHeap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -585,6 +585,8 @@ struct Shared {
     taken: Condvar,
     stop: AtomicBool,
     failed: AtomicBool,
+    /// All of it is decoded: no more pictures are to come, but for a seek back.
+    ended: AtomicBool,
 }
 
 /// Without a word from the UI, a paused video's thread looks this often whether the clock
@@ -628,12 +630,17 @@ pub struct Player {
     shared: Arc<Shared>,
     status: Arc<AudioStatus>,
     height: u32,
+    /// When the last picture shown is from, and since when a newer one is missing.
+    last: Cell<f64>,
+    late: Cell<Option<std::time::Instant>>,
 }
 
+/// The picture this far behind the music is late.
+const BEHIND: f64 = 0.3;
+
 impl Player {
-    /// `hls_first`: whether visionOS's file URLs are refused partway here, so the video
-    /// plays from its HLS segments; set when this finds that out itself.
-    pub fn start(stream: VideoStream, status: Arc<AudioStatus>, refresh: Refresh, hls_first: Arc<AtomicBool>) -> Self {
+    /// `refused`: set when visionOS's file URLs turn out to be refused partway here.
+    pub fn start(stream: VideoStream, status: Arc<AudioStatus>, refresh: Refresh, refused: Arc<AtomicBool>) -> Self {
         let height = stream.height;
         let shared = Arc::new(Shared::default());
         let (s, clock) = (shared.clone(), status.clone());
@@ -641,7 +648,7 @@ impl Player {
             .name("video".into())
             .spawn(move || {
                 // Stopped while asking for a fresh URL isn't a failure.
-                if let Err(e) = run(&stream, crate::proxy::http_alone(), &clock, &s, &refresh, &hls_first)
+                if let Err(e) = run(&stream, crate::proxy::http_alone(), &clock, &s, &refresh, &refused)
                     && !s.stop.load(Ordering::Relaxed)
                 {
                     log::warn!("video: {e:#}");
@@ -649,7 +656,7 @@ impl Player {
                 }
             })
             .expect("a thread for the video");
-        Self { shared, status, height }
+        Self { shared, status, height, last: Cell::new(f64::NEG_INFINITY), late: Cell::new(None) }
     }
 
     /// How tall the stream it plays is: the quality it plays at.
@@ -665,10 +672,24 @@ impl Player {
         while frames.front().is_some_and(|f| f.pts <= now) {
             due = frames.pop_front();
         }
+        let none_ready = frames.is_empty();
         drop(frames);
+        if let Some(frame) = &due {
+            if let Some(since) = self.late.take().filter(|s| self.last.get().is_finite() && s.elapsed().as_secs_f64() > BEHIND) {
+                log::info!("video: the picture stood still for {:.1} s, until {:.1} s", since.elapsed().as_secs_f64() + BEHIND, frame.pts);
+            }
+            self.last.set(frame.pts);
+        } else if none_ready && now - self.last.get() > BEHIND && !self.shared.ended.load(Ordering::Relaxed) && self.late.get().is_none() {
+            self.late.set(Some(std::time::Instant::now()));
+        }
         // Taken or not: a frame drawn is also when a seek or a resume shows.
         self.shared.took();
         due
+    }
+
+    /// The picture is on its way, and has been long enough to say so.
+    pub fn waiting(&self) -> bool {
+        self.late.get().is_some_and(|since| since.elapsed() > Duration::from_millis(500))
     }
 
     /// It can't play: the picture stays.
@@ -735,8 +756,9 @@ fn file_track(start: &[u8], stream: &VideoStream) -> anyhow::Result<(Track, Vec<
     Ok((track, fragments))
 }
 
-fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared: &Shared, refresh: &Refresh, hls_first: &AtomicBool) -> anyhow::Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared: &Shared, refresh: &Refresh, refused: &AtomicBool) -> anyhow::Result<()> {
+    // Its own worker, so segments come in while this thread decodes.
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     // One for all of the video's requests: once on the second host, each goes there.
     let url = RefCell::new(stream.url.clone());
     let http = RefCell::new(http);
@@ -745,49 +767,57 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
     // The HLS master playlist of the latest URL the file came at: a refresh brings its own.
     let master = RefCell::new(stream.hls.clone());
     let download = |from: u64, to: u64| Download { rt: &rt, http: &http, url: &url, user_agent: &user_agent, master: &master, renewal: &renewal, from, to, resp: None, tries: 0 };
-    // The video's HLS segments, as fragments (their starts) and URLs.
-    let load_hls = |master: &str| -> anyhow::Result<(Vec<Fragment>, Vec<String>)> {
-        let segments = rt.block_on(crate::innertube::hls_video(&http.borrow(), master, &user_agent.borrow(), stream.height))?;
-        Ok(segments.into_iter().map(|(start, url)| (Fragment { offset: 0, size: 0, start }, url)).unzip())
+    // The video's HLS segments, as fragments (their starts) and URLs, with the small ones' beside them.
+    let load_hls = |master: &str| -> anyhow::Result<(Vec<Fragment>, Segments)> {
+        let (http, user_agent) = (http.borrow(), user_agent.borrow());
+        let (tall, quick) = rt.block_on(async {
+            let quick = async { if stream.height > QUICK { crate::innertube::hls_video(&http, master, &user_agent, QUICK).await.unwrap_or_default() } else { Vec::new() } };
+            tokio::join!(crate::innertube::hls_video(&http, master, &user_agent, stream.height), quick)
+        });
+        let tall = tall?;
+        // Only if they're the same stretches of the video.
+        let same = quick.len() == tall.len() && quick.iter().zip(&tall).all(|(q, t)| (q.0 - t.0).abs() < 0.05);
+        let quick = if same { quick.into_iter().map(|(_, url)| url).collect() } else { Vec::new() };
+        let (fragments, tall) = tall.into_iter().map(|(start, url)| (Fragment { offset: 0, size: 0, start }, url)).unzip();
+        Ok((fragments, Segments { tall, quick }))
     };
-    // The header and the index after it, in one request: the file's first bytes, which
-    // even a network that refuses the rest of it gets.
-    let (mut track, mut fragments) = match download(0, stream.index.1).all().and_then(|start| file_track(&start, stream)) {
-        Ok(found) => found,
-        Err(e) if stream.hls.is_some() && !shared.stop.load(Ordering::Relaxed) => {
-            // The segments carry their own setup, before each picture everything after starts from.
-            log::warn!("video: no header from the file ({e:#}); playing HLS");
-            (Track { params: Vec::new(), nal_len: 4, timescale: 90_000, default_duration: 0, start: 0, colors: Colors::default() }, Vec::new())
+    // Its segments first: the file's URL is refused past its first minute or so on many
+    // networks, and the picture stood still for all the time it took to find out. They carry
+    // their own setup, before each picture everything after starts from.
+    let segments = match stream.hls.as_deref().map(load_hls) {
+        Some(Ok(found)) => Some(found),
+        // (A playlist that reads has segments: `hls::media_playlist`.)
+        Some(Err(e)) => {
+            log::warn!("video: HLS: {e:#}; playing the file");
+            None
         }
-        Err(e) => return Err(e),
+        None => None,
     };
-    let header = !fragments.is_empty();
-    if header {
-        log::info!("video: {}x{}, {} fragments", stream.width, stream.height, fragments.len());
-    }
+    let header = segments.is_none();
     // Each segment's URL, while playing those.
-    let mut hls: Option<Vec<String>> = None;
+    let mut hls: Option<Segments> = None;
+    let (mut track, mut fragments) = match segments {
+        Some((fragments, urls)) => {
+            hls = Some(urls);
+            (Track { params: Vec::new(), nal_len: 4, timescale: 90_000, default_duration: 0, start: 0, colors: Colors::default() }, fragments)
+        }
+        // The header and the index after it, in one request: the file's first bytes, which
+        // even a network that refuses the rest of it gets.
+        None => {
+            let (track, fragments) = download(0, stream.index.1).all().and_then(|start| file_track(&start, stream))?;
+            log::info!("video: {}x{}, {} fragments", stream.width, stream.height, fragments.len());
+            (track, fragments)
+        }
+    };
+    let mut ahead = Ahead::default();
+    // Whether the last segment was a small one, and what `delay` is for those.
+    let (mut quick, mut quick_delay) = (false, None);
     // What comes off the segments' times to make them the file's: their pictures show a frame
     // later, where the file's edit list takes the delay B-frames make back out.
     let mut delay = header.then(|| track.start as f64 / track.timescale.max(1) as f64);
     // And should their clock not start at 0 as the playlist's does, how far off it is.
     let mut shift = None;
     let mut colors_known = header;
-    if let Some(master) = stream.hls.as_deref()
-        && (!header || hls_first.load(Ordering::Relaxed))
-    {
-        // (A playlist that reads has segments: `hls::media_playlist`.)
-        match load_hls(master) {
-            Ok((f, urls)) => {
-                if header {
-                    log::info!("video: visionOS file streams are refused here; playing HLS");
-                }
-                (fragments, hls) = (f, Some(urls));
-            }
-            Err(e) if !header => return Err(e),
-            Err(e) => log::warn!("video: HLS: {e:#}; playing the file"),
-        }
-    }
 
     let mut decoder = new_decoder(&track)?;
     let mut next = fragment_at(&fragments, status.position_smooth().as_secs_f64());
@@ -814,6 +844,7 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
             shared.frames.lock().unwrap().clear();
             (pushed, skip_to) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         }
+        shared.ended.store(next >= fragments.len(), Ordering::Relaxed);
         if next >= fragments.len() {
             // All decoded: only a seek back starts it again.
             shared.nap(|_| true, LOOK_EVERY);
@@ -840,7 +871,7 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
                             Ok(found) => found,
                             Err(hls_e) => return Err(e.context(format!("and HLS: {hls_e:#}"))),
                         };
-                        if !hls_first.swap(true, Ordering::Relaxed) {
+                        if !refused.swap(true, Ordering::Relaxed) {
                             log::warn!("visionOS file streams are refused here partway; playing HLS from now on");
                         }
                         log::warn!("video: file refused at {:.1} s; playing HLS from there", f.start);
@@ -857,9 +888,41 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
                     Err(e) => return Err(e),
                 },
                 (None, Some(urls)) => {
-                    let segment = hls_segment(&rt, &http, &user_agent, &renewal, urls, next - 1)?;
+                    // Nothing to show yet, or nothing any more: whatever comes soonest.
+                    let cold = waiting_since.is_some();
+                    ahead.want(&rt, &http.borrow(), &user_agent.borrow(), urls, next - 1, cold);
+                    let mut jumped = None;
+                    let found = ahead.take(&rt, &http.borrow(), &user_agent.borrow(), urls, next - 1, || {
+                        // Gone elsewhere meanwhile: no use in waiting for this one.
+                        jumped = seek_target(&fragments, next - 1, status.position_smooth().as_secs_f64(), showing_from(last_out));
+                        jumped.is_some() || shared.stop.load(Ordering::Relaxed)
+                    });
+                    let (segment, small) = match found {
+                        Some(found) => {
+                            renewal.count.set(0);
+                            found
+                        }
+                        None if shared.stop.load(Ordering::Relaxed) => break 'play,
+                        None if jumped.is_some() => {
+                            restart = jumped;
+                            continue 'play;
+                        }
+                        // Refused or broken off: again, with fresh URLs if need be, which
+                        // the ones after it take too. The small ones' aren't renewed.
+                        None => {
+                            ahead = Ahead::default();
+                            urls.quick.clear();
+                            (hls_segment(&rt, &http, &user_agent, &renewal, &mut urls.tall, next - 1)?, false)
+                        }
+                    };
+                    if small != quick {
+                        // Another size: each segment starts with a picture that needs nothing before it.
+                        quick = small;
+                        decoder = new_decoder(&track)?;
+                        pending.clear();
+                    }
                     let units = crate::hls::unpack_video(&segment)?;
-                    let delay = *delay.get_or_insert(units[0].pts - units[0].dts);
+                    let delay = *(if small { &mut quick_delay } else { &mut delay }).get_or_insert(units[0].pts - units[0].dts);
                     let shift = *shift.get_or_insert_with(|| {
                         let off = units[0].dts - f.start;
                         if off.abs() <= 1.0 {
@@ -926,6 +989,135 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
         }
     }
     Ok(())
+}
+
+/// How many segments (about 5 s each) are fetched ahead of the one being decoded. One comes
+/// whole, so fetched only once it's its turn the picture stood still at each until it was in.
+const AHEAD: usize = 2;
+/// The height of the small segments, which are in at once: what shows first, at the start and
+/// after a jump, and in place of a tall one that isn't in on time.
+const QUICK: u32 = 480;
+/// How long a tall segment that's due is waited for before its small one is asked for as well.
+const PATIENCE: Duration = Duration::from_millis(120);
+
+/// The URLs of a video's segments, as tall as asked for, and small. None small: there are none
+/// that match.
+struct Segments {
+    tall: Vec<String>,
+    quick: Vec<String>,
+}
+
+/// A segment on its way: its place in the video, and whether it's a small one.
+type Coming = ((usize, bool), tokio::task::JoinHandle<Option<Vec<u8>>>);
+
+#[derive(Default)]
+struct Ahead {
+    coming: Vec<Coming>,
+    /// How many small ones are on their way. The tall ones after them wait for those: together
+    /// they took as long as a tall one, with nothing to show meanwhile.
+    small: Arc<AtomicUsize>,
+}
+
+/// Counts a small segment while it's on its way, however that ends.
+struct Small(Arc<AtomicUsize>);
+
+impl Small {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Small {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Which segments to have fetched with number `at` due, of `count`, the first to come first: it
+/// and the `AHEAD` after it. With nothing to show (`cold`), small ones for it and the next, whose
+/// tall one may not be in by then.
+fn wanted(at: usize, count: usize, cold: bool) -> Vec<(usize, bool)> {
+    let small = (at..count.min(at + 2)).filter(|_| cold).map(|i| (i, true));
+    small.chain((at + usize::from(cold)..count.min(at + AHEAD + 1)).map(|i| (i, false))).collect()
+}
+
+impl Ahead {
+    fn fetch(&mut self, rt: &tokio::runtime::Runtime, http: &reqwest::Client, user_agent: &str, urls: &Segments, what: (usize, bool)) {
+        let Some(url) = (if what.1 { &urls.quick } else { &urls.tall }).get(what.0).filter(|_| !self.has(what)) else { return };
+        let ask = http.get(url).header("User-Agent", user_agent).timeout(Duration::from_secs(30));
+        let (count, first) = (what.1.then(|| Small::new(&self.small)), self.small.clone());
+        // What went wrong shows when it's asked for again.
+        let task = rt.spawn(async move {
+            while count.is_none() && first.load(Ordering::Acquire) > 0 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            Some(ask.send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.into())
+        });
+        self.coming.push((what, task));
+    }
+
+    fn has(&self, what: (usize, bool)) -> bool {
+        self.coming.iter().any(|(w, _)| *w == what)
+    }
+
+    fn done(&self, what: (usize, bool)) -> bool {
+        self.coming.iter().any(|(w, task)| *w == what && task.is_finished())
+    }
+
+    /// Has the segments [`wanted`] fetched, and no other.
+    fn want(&mut self, rt: &tokio::runtime::Runtime, http: &reqwest::Client, user_agent: &str, urls: &Segments, at: usize, cold: bool) {
+        // Fetched ahead already, the tall one is as soon.
+        let cold = cold && !urls.quick.is_empty() && !self.done((at, false));
+        self.coming.retain(|((i, _), task)| {
+            let keep = (at..=at + AHEAD).contains(i);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+        for what in wanted(at, urls.tall.len(), cold) {
+            self.fetch(rt, http, user_agent, urls, what);
+        }
+    }
+
+    /// Segment `i`, once it's in, and whether it's the small one: the tall one if both are.
+    /// `None`: neither came, or `enough` of waiting.
+    fn take(&mut self, rt: &tokio::runtime::Runtime, http: &reqwest::Client, user_agent: &str, urls: &Segments, i: usize, mut enough: impl FnMut() -> bool) -> Option<(Vec<u8>, bool)> {
+        let since = std::time::Instant::now();
+        // Once only, whatever comes of it.
+        let mut small_asked = self.has((i, true));
+        loop {
+            for small in [false, true] {
+                if self.done((i, small)) {
+                    let (_, task) = self.coming.swap_remove(self.coming.iter().position(|(w, _)| *w == (i, small))?);
+                    if let Some(segment) = rt.block_on(task).ok().flatten() {
+                        return Some((segment, small));
+                    }
+                    // The small one failed before the tall one was asked for.
+                    if small {
+                        self.fetch(rt, http, user_agent, urls, (i, false));
+                    }
+                }
+            }
+            if !self.has((i, false)) && !self.has((i, true)) || enough() {
+                return None;
+            }
+            if !small_asked && since.elapsed() > PATIENCE {
+                small_asked = true;
+                self.fetch(rt, http, user_agent, urls, (i, true));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        for (_, task) in &self.coming {
+            task.abort();
+        }
+    }
 }
 
 /// Segment `i` of the video's HLS, whole. As [`Download`] does: the second host for one
@@ -1390,7 +1582,7 @@ mod tests {
         let rx = waiting_thread(shared.clone(), 2);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         let status = Arc::new(AudioStatus::default());
-        let player = Player { shared: shared.clone(), status, height: 0 };
+        let player = Player { shared: shared.clone(), status, height: 0, last: Cell::new(f64::NEG_INFINITY), late: Cell::new(None) };
         // Nothing due yet (the clock is at 0), but the thread is told to look again.
         assert!(player.take_due().is_none());
         drop(player);
@@ -2033,6 +2225,16 @@ mod tests {
         assert_eq!(seek_target(&fragments, 1, 6.8, 7.0), None);
         // Past the last fragment, there's nothing further to go to.
         assert_eq!(seek_target(&fragments, 5, 29.0, 28.0), None);
+    }
+
+    #[test]
+    fn a_small_segment_stands_in_only_where_nothing_shows() {
+        let list = |at, count, cold| wanted(at, count, cold);
+        assert_eq!(list(3, 10, false), [(3, false), (4, false), (5, false)]);
+        assert_eq!(list(3, 10, true), [(3, true), (4, true), (4, false), (5, false)]);
+        assert_eq!(list(9, 10, false), [(9, false)]);
+        assert_eq!(list(9, 10, true), [(9, true)]);
+        assert!(list(10, 10, true).is_empty());
     }
 
     #[test]
