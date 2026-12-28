@@ -60,9 +60,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-const ALL_RELEASES: &str = "https://api.github.com/repos/grapedjuice/aeri/releases";
-const BY_TAG: &str = "https://api.github.com/repos/grapedjuice/aeri/releases/tags/v";
-pub const RELEASES: &str = "https://github.com/grapedjuice/aeri/releases";
+// This fork's own releases (tools/release.ps1), never upstream's: those would replace what's
+// changed here. Their versions are upstream's with a number of this fork's after it, such as
+// 0.5.1.2, which `newer` puts between upstream's 0.5.1 and 0.5.2.
+const ALL_RELEASES: &str = "https://api.github.com/repos/aileboeth/aeri/releases";
+const BY_TAG: &str = "https://api.github.com/repos/aileboeth/aeri/releases/tags/v";
+pub const RELEASES: &str = "https://github.com/aileboeth/aeri/releases";
 
 /// The first argument of the staged helper (see [`apply_main`]).
 const APPLY_FLAG: &str = "--apply-update";
@@ -1276,6 +1279,16 @@ name=io.github.grapedjuice.ytm-rs
             }
         }
         assert!(find_asset(&json!({}), Kind::Deb, "0.4.1", "linux", "x86_64").is_none());
+    }
+
+    #[test]
+    fn the_forks_versions_go_between_upstreams() {
+        for (a, b) in [("v0.5.1.1", "0.5.1"), ("v0.5.1.2", "0.5.1.1"), ("v0.5.1.10", "0.5.1.9"), ("v0.5.2.1", "0.5.1.10")] {
+            assert!(newer(a, b) && !newer(b, a), "{a} {b}");
+        }
+        assert!(!newer("v0.5.1.1", "0.5.1.1"));
+        // By the name the release script gives it.
+        assert_eq!(asset_name("aeri", Kind::Portable, "0.5.1.1", "windows", "x86_64"), "aeri-portable-0.5.1.1.zip");
     }
 
     #[test]

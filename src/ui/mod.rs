@@ -4406,7 +4406,7 @@ mod art_handover_tests {
 
 /// Whether this is the installed or the portable app, or the .deb, the .rpm, the Arch
 /// package or a Flatpak (which only say a new version is out): updates only apply there.
-/// Not to a copy the release workflow didn't build, wherever it's put: the release would
+/// Not to a copy that isn't a release's (`YTM_VERSION`), wherever it's put: a release would
 /// replace it, and what was changed in it.
 /// It can't change while running, and the check touches the disk, so it runs once.
 fn updatable() -> bool {
