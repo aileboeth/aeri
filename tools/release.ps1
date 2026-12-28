@@ -58,7 +58,8 @@ $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Write-Output "$zip`nSHA-256 $sha"
 if (-not $Publish) { Write-Output '没有加 -Publish：只打了包，什么都没上传。'; return }
 
-Invoke-Checked '推送代码' { & $git push origin "${branch}:${branch}" }
+# 用 gh 已登录的账号，不弹登录窗口。
+Invoke-Checked '推送代码' { & $git -c 'credential.helper=' -c 'credential.helper=!gh auth git-credential' push origin "${branch}:${branch}" }
 $notesPath = "$out\notes.md"
 [IO.File]::WriteAllText($notesPath, $Notes, (New-Object Text.UTF8Encoding $false))
 # 先建草稿、传完文件再公开，软件不会读到缺文件的版本。
