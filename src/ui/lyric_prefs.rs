@@ -84,7 +84,7 @@ impl Prefs {
                 Some(plain) if *p == Provider::YoutubeSynced => at.min(plain),
                 _ => at,
             };
-            order.insert(at, (*p, !p.is_netease()));
+            order.insert(at, (*p, true));
         }
         let num = |k: &str| get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
         let skipped = |key: &str| {
@@ -204,7 +204,8 @@ impl Prefs {
     /// lyrics follow them. Only the song's own timing: the global offset and trims suit
     /// this setup's playback (Bluetooth delay and the like), not the lyrics themselves.
     pub fn share(&self) {
-        crate::lyrics::set_netease_enabled(self.order.iter().any(|(p, on)| p.is_netease() && *on));
+        let on = |of: fn(Provider) -> bool| self.order.iter().any(|(p, on)| *on && of(*p));
+        crate::lyrics::set_named_enabled(on(Provider::is_netease), on(Provider::is_qq));
         crate::downloads::set_lyric_choice(self.order.clone(), self.pins.clone(), self.song_offsets.clone());
     }
 
@@ -492,12 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn netease_starts_off_whether_or_not_an_order_was_saved() {
-        let saved = |k: &str| (k == "lyric_providers").then(|| "lrclib-synced,legato-synced,lrclib-plain".to_owned());
-        for p in [Prefs::load(&|_| None), Prefs::load(&saved)] {
-            assert!(p.order.iter().filter(|(x, _)| x.is_netease()).count() == 3);
-            assert!(p.order.iter().all(|(x, on)| *on != x.is_netease()));
-        }
+    fn every_source_starts_on_and_one_switched_off_stays_off() {
+        let saved = |k: &str| (k == "lyric_providers").then(|| "lrclib-synced,d_netease-synced,lrclib-plain".to_owned());
+        assert!(Prefs::load(&|_| None).order.iter().all(|(_, on)| *on));
+        let p = Prefs::load(&saved);
+        assert_eq!((p.order.iter().filter(|(x, _)| x.is_netease()).count(), p.order.iter().filter(|(x, _)| x.is_qq()).count()), (3, 2));
+        assert!(p.order.iter().all(|(x, on)| *on == (*x != Provider::NeteaseSynced)));
     }
 
     #[test]

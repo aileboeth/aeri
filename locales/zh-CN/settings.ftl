@@ -310,6 +310,22 @@ settings-quick-line-changes-desc = 下一行快速卡入到位，Better Lyrics �
 settings-lyrics-full-frame-rate = 屏幕刷新率下的歌词
 settings-lyrics-full-frame-rate-desc = 同步歌词的动画效果与屏幕刷新的速度一样快，例如 144 Hz 显示器上的帧速率为 144 fps，而不是 60。在快速屏幕上更流畅，可用于更多的 CPU 和图形工作。
 
+## Desktop lyrics: the line being sung in a see-through window above the others.
+
+settings-desktop-lyrics = 桌面歌词
+settings-desktop-lyrics-restart-desc = 桌面歌词将在下次启动时显示。
+settings-desktop-lyrics-lock = 锁定位置
+settings-desktop-lyrics-size = 字号
+settings-desktop-lyrics-outline = 文字描边
+settings-desktop-lyrics-points = { $size } 磅
+desktop-lyrics-size-reset = 双击恢复默认字号。
+desktop-lyrics-show = 显示桌面歌词
+desktop-lyrics-hide = 隐藏桌面歌词
+desktop-lyrics-lock = 锁定桌面歌词
+desktop-lyrics-unlock = 解锁桌面歌词
+desktop-lyrics-smaller = 缩小文字
+desktop-lyrics-larger = 放大文字
+
 ## Lyrics timing
 
 settings-lyrics-timing = 歌词时间轴
@@ -324,6 +340,7 @@ settings-earlier = 早些时候
 
 ## Lyrics sources
 
+settings-qq-source-desc = 按歌名、艺人和时长在 QQ 音乐上查找歌曲。中文歌曲大多有逐字歌词，外文歌曲常带中文翻译。
 settings-netease-source-desc = 按歌名、艺人和时长在网易云音乐上查找歌曲。对中文歌曲表现出色，通常还提供中文翻译和罗马音。
 settings-lyrics-sources = 歌词来源
 settings-lyrics-sources-note = 按此顺序尝试。关闭其中一项即可跳过它；在正在播放的 ⋯ 菜单里可以为单首歌曲选择其他来源。

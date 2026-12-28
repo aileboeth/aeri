@@ -9,6 +9,8 @@
 //! - YouTube Music's own Lyrics tab, with each line's time and as plain text (see
 //!   `ytm::lyrics`).
 //! - LRCLib directly, by the song's bare title, when the stream brought nothing from it.
+//! - NetEase Cloud Music and QQ Music ([`qq`]) directly, by title, artist and length, while
+//!   one of theirs is switched on.
 //! - The original's LRCLib lyrics, retimed for a speed edit with no synced lyrics.
 //!
 //! Better Lyrics is asked through the maintainer's caching proxy, which is for official
@@ -20,13 +22,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
+
+mod qq;
 
 const API: &str = "https://lyrics.api.dacubeking.com/";
 /// The maintainer's caching proxy in front of `API`, asked first for the Better Lyrics
@@ -39,14 +43,18 @@ const LYRICS_PROXY_STREAM: &str = "https://lyrics.aerimusic.app/v2/lyrics";
 const UNISON_API: &str = "https://unison.betterlyrics.org/lyrics";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
 const NETEASE: &str = "https://music.163.com";
-static NETEASE_ENABLED: AtomicBool = AtomicBool::new(false);
+/// The sources asked by name only while they're on, a bit each: what's kept of a song's
+/// lyrics goes by these.
+static NAMED_ENABLED: AtomicU8 = AtomicU8::new(0);
+const NETEASE_BIT: u8 = 1;
+const QQ_BIT: u8 = 2;
 
-pub fn set_netease_enabled(enabled: bool) {
-    NETEASE_ENABLED.store(enabled, Ordering::Relaxed);
+pub fn set_named_enabled(netease: bool, qq: bool) {
+    NAMED_ENABLED.store((u8::from(netease) * NETEASE_BIT) | (u8::from(qq) * QQ_BIT), Ordering::Relaxed);
 }
 
 pub fn netease_enabled() -> bool {
-    NETEASE_ENABLED.load(Ordering::Relaxed)
+    NAMED_ENABLED.load(Ordering::Relaxed) & NETEASE_BIT != 0
 }
 
 /// One source of lyrics, in the extension's default priority order (its
@@ -59,12 +67,14 @@ pub enum Provider {
     BinimumRich,
     UnisonWord,
     PortatoRich,
+    QqWord,
     NeteaseWord,
     BLyricsSynced,
     UnisonSynced,
     BinimumSynced,
     LrclibSynced,
     LegatoSynced,
+    QqSynced,
     NeteaseSynced,
     OriginalRetimed,
     YoutubeSynced,
@@ -92,18 +102,20 @@ pub enum SyncKind {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 18] = [
+    pub const ALL: [Provider; 20] = [
         Provider::BLyricsRich,
         Provider::UnisonRich,
         Provider::BinimumRich,
         Provider::UnisonWord,
         Provider::PortatoRich,
+        Provider::QqWord,
         Provider::NeteaseWord,
         Provider::BLyricsSynced,
         Provider::UnisonSynced,
         Provider::BinimumSynced,
         Provider::LrclibSynced,
         Provider::LegatoSynced,
+        Provider::QqSynced,
         Provider::NeteaseSynced,
         Provider::OriginalRetimed,
         Provider::YoutubeSynced,
@@ -121,12 +133,14 @@ impl Provider {
             Provider::BinimumRich => "binimum-richsynced",
             Provider::UnisonWord => "unison-wordsynced",
             Provider::PortatoRich => "portato-richsynced",
+            Provider::QqWord => "qq-wordsynced",
             Provider::NeteaseWord => "netease-wordsynced",
             Provider::BLyricsSynced => "bLyrics-synced",
             Provider::UnisonSynced => "unison-synced",
             Provider::BinimumSynced => "binimum-synced",
             Provider::LrclibSynced => "lrclib-synced",
             Provider::LegatoSynced => "legato-synced",
+            Provider::QqSynced => "qq-synced",
             Provider::NeteaseSynced => "netease-synced",
             Provider::YoutubeSynced => "yt-synced",
             Provider::OriginalRetimed => "original-retimed",
@@ -167,6 +181,7 @@ impl Provider {
             // Named by where they come from, as LRCLib through the same API is: Better
             // Lyrics' names for them don't say it (#507).
             Provider::PortatoRich => "QQ Music (Portato)",
+            Provider::QqWord | Provider::QqSynced => "QQ Music",
             Provider::LrclibSynced | Provider::LrclibPlain => "LRCLib",
             Provider::LegatoSynced => "KuGou (Legato)",
             Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain => "NetEase Cloud Music",
@@ -181,20 +196,26 @@ impl Provider {
         matches!(self, Provider::UnisonRich | Provider::UnisonWord | Provider::UnisonSynced | Provider::UnisonPlain)
     }
 
-    /// NetEase is only asked while one of these is on; they start off.
+    /// NetEase is only asked while one of these is on.
     pub fn is_netease(self) -> bool {
         matches!(self, Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain)
+    }
+
+    /// QQ Music is only asked while one of these is on.
+    pub fn is_qq(self) -> bool {
+        matches!(self, Provider::QqWord | Provider::QqSynced)
     }
 
     pub fn sync(self) -> SyncKind {
         match self {
             Provider::BLyricsRich | Provider::UnisonRich | Provider::BinimumRich => SyncKind::Syllable,
-            Provider::UnisonWord | Provider::PortatoRich | Provider::NeteaseWord => SyncKind::Word,
+            Provider::UnisonWord | Provider::PortatoRich | Provider::QqWord | Provider::NeteaseWord => SyncKind::Word,
             Provider::BLyricsSynced
             | Provider::UnisonSynced
             | Provider::BinimumSynced
             | Provider::LrclibSynced
             | Provider::LegatoSynced
+            | Provider::QqSynced
             | Provider::NeteaseSynced
             | Provider::YoutubeSynced
             | Provider::OriginalRetimed
@@ -514,7 +535,7 @@ pub struct Client {
     /// this run.
     key_refused: AtomicBool,
     /// The last few songs' lyrics, for replays and going back.
-    recent: std::sync::Mutex<std::collections::VecDeque<(String, bool, LyricsSet)>>,
+    recent: std::sync::Mutex<std::collections::VecDeque<(String, u8, LyricsSet)>>,
     /// What's kept between runs, behind `recent`.
     disk: std::sync::Arc<crate::lyrics_cache::DiskCache>,
 }
@@ -573,27 +594,26 @@ impl Client {
     /// (YouTube Music's own, from `ytm::lyrics`) together, then LRCLib directly if the
     /// stream brought nothing from it.
     pub async fn fetch(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<(Vec<Lyrics>, bool)>>) -> anyhow::Result<LyricsSet> {
-        let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
-        if let Some((_, _, l)) = self.recent.lock().unwrap().iter().find(|(id, on, _)| id == q.video_id && *on == netease_on) {
+        let named = NAMED_ENABLED.load(Ordering::Relaxed);
+        if let Some((_, _, l)) = self.recent.lock().unwrap().iter().find(|(id, on, _)| id == q.video_id && *on == named) {
             return Ok(l.clone());
         }
         let kept = tokio::task::spawn_blocking({
             let (disk, id) = (self.disk.clone(), q.video_id.to_owned());
-            move || disk.load(&id, netease_on, crate::unix_secs())
+            move || disk.load(&id, named, crate::unix_secs())
         })
         .await
         .ok()
         .flatten();
         if let Some(set) = kept {
             log::info!("lyrics cache: hit for {} ({} sources)", q.video_id, set.sources.len());
-            self.remember(q.video_id, netease_on, &set);
+            self.remember(q.video_id, named, &set);
             return Ok(set);
         }
         log::info!("lyrics cache: miss for {}", q.video_id);
-        let netease = async {
-            if netease_on { self.fetch_netease(q).await } else { Ok(vec![]) }
-        };
-        let (stream, unison, youtube, netease) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, netease);
+        // With no stream to bring LRCLib's, it's asked along with the rest, not after them.
+        let lrclib = async { if stream_route(self.proxy_key.is_some()).asks_nothing() { Some(self.fetch_lrclib(q).await) } else { None } };
+        let (stream, unison, youtube, (netease, qq), lrclib) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, self.fetch_named(q, named), lrclib);
         let mut sources = Vec::new();
         // Whether every source answered, a "no lyrics" included: what's kept on disk is
         // only what nothing failed to add to.
@@ -632,10 +652,21 @@ impl Client {
                 log::info!("NetEase lyrics: {err:#}");
             }
         }
+        match qq {
+            Ok(source) => sources.extend(source),
+            Err(err) => {
+                all_ok = false;
+                log::info!("QQ Music lyrics: {err:#}");
+            }
+        }
         // The stream asks LRCLib by YouTube's own title, which misses "Song (Official
         // Video)" and "Artist - Song"; and when the stream fails, LRCLib still answers.
         if !sources.iter().any(|l| matches!(l.provider, Provider::LrclibSynced | Provider::LrclibPlain)) {
-            match self.fetch_lrclib(q).await {
+            let answer = match lrclib {
+                Some(answer) => answer,
+                None => self.fetch_lrclib(q).await,
+            };
+            match answer {
                 Ok(s) => sources.extend(s),
                 Err(e) => {
                     all_ok = false;
@@ -656,17 +687,17 @@ impl Client {
         let set = LyricsSet { sources, incomplete: !all_ok };
         if crate::lyrics_cache::cacheable(all_ok, q.duration) {
             let (disk, id, keep) = (self.disk.clone(), q.video_id.to_owned(), set.clone());
-            tokio::task::spawn_blocking(move || disk.store(&id, netease_on, &keep, crate::unix_secs()));
+            tokio::task::spawn_blocking(move || disk.store(&id, named, &keep, crate::unix_secs()));
         } else {
             log::info!("lyrics cache: not kept for {}, a lyrics source failed or the song's length is unknown", q.video_id);
         }
-        self.remember(q.video_id, netease_on, &set);
+        self.remember(q.video_id, named, &set);
         Ok(set)
     }
 
     /// Keeps a song's lyrics for replays, unless there are none or a source failed: like
     /// what's kept on disk, a partial answer is looked up again on the next play.
-    fn remember(&self, video_id: &str, netease_on: bool, set: &LyricsSet) {
+    fn remember(&self, video_id: &str, named: impl Into<u8>, set: &LyricsSet) {
         if set.sources.is_empty() || set.incomplete {
             return;
         }
@@ -674,7 +705,18 @@ impl Client {
         if recent.len() == RECENT {
             recent.pop_front();
         }
-        recent.push_back((video_id.to_owned(), netease_on, set.clone()));
+        recent.push_back((video_id.to_owned(), named.into(), set.clone()));
+    }
+
+    /// NetEase's and QQ Music's lyrics, from whichever of them is on in `named`.
+    async fn fetch_named(&self, q: &Query<'_>, named: u8) -> (anyhow::Result<Vec<Lyrics>>, anyhow::Result<Vec<Lyrics>>) {
+        let netease = async {
+            if named & NETEASE_BIT != 0 { self.fetch_netease(q).await } else { Ok(vec![]) }
+        };
+        let qq = async {
+            if named & QQ_BIT != 0 { qq::fetch(&self.http, q).await } else { Ok(vec![]) }
+        };
+        tokio::join!(netease, qq)
     }
 
     pub fn invalidate_recent(&self, video_id: &str) {
@@ -715,10 +757,7 @@ impl Client {
             bare_song: title,
             main_artist: artist,
         };
-        let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
-        let netease = async {
-            if netease_on { self.fetch_netease(&q).await } else { Ok(vec![]) }
-        };
+        let named = self.fetch_named(&q, NAMED_ENABLED.load(Ordering::Relaxed));
         let lrclib = async {
             if q.bare_song.is_empty() {
                 return anyhow::Ok(vec![]);
@@ -726,7 +765,7 @@ impl Client {
             let hits = self.search_lrclib(q.bare_song, q.main_artist, q.album).await?;
             anyhow::Ok(from_lrclib_manual(&hits, q.duration))
         };
-        let (stream, unison, lrclib, netease) = tokio::join!(self.fetch_stream(&q), self.fetch_unison(&q), lrclib, netease);
+        let (stream, unison, lrclib, (netease, qq)) = tokio::join!(self.fetch_stream(&q), self.fetch_unison(&q), lrclib, named);
         let mut sources = Vec::new();
         let mut failures = Vec::new();
         match stream {
@@ -757,6 +796,13 @@ impl Client {
                 failures.push(e);
             }
         }
+        match qq {
+            Ok(s) => sources.extend(s),
+            Err(e) => {
+                log::info!("manual search: QQ Music: {e:#}");
+                failures.push(e);
+            }
+        }
         sources.retain(usable);
         // Nothing found because nothing answered is not the same as nothing found: say so
         // instead of claiming there are no lyrics.
@@ -773,20 +819,21 @@ impl Client {
     /// The stream's lyrics, and whether it was a clean answer (see `stream_clean`): from the
     /// lyrics proxy, and only with `YTM_LYRICS_DIRECT` set, straight from the API when the
     /// proxy can't answer. Without lyrics (and not clean, so not kept on disk) when the
-    /// proxy can't answer and there's no direct fallback, or Better Lyrics is switched off or
-    /// this build has no key for the proxy.
+    /// proxy can't answer and there's no direct fallback, or Better Lyrics is switched off.
+    /// A build with no key for the proxy never asks it, so there none is a clean answer: what
+    /// the other sources gave is all there is to keep.
     async fn fetch_stream(&self, q: &Query<'_>) -> anyhow::Result<(Vec<Lyrics>, bool)> {
-        let route = lyrics_route(std::env::var("YTM_LYRICS_SERVER").ok().as_deref(), std::env::var("YTM_LYRICS_DIRECT").ok().as_deref(), self.proxy_key.is_some());
+        let route = stream_route(self.proxy_key.is_some());
         if route.no_key {
             static NOTE: std::sync::Once = std::sync::Once::new();
             NOTE.call_once(|| log::info!("lyrics proxy: not asked, this build has no key for it (LYRICS_PROXY_KEY)"));
         }
-        if route.proxy.is_none() && !route.direct {
+        if route.asks_nothing() {
             if !route.no_key {
                 static NOTE: std::sync::Once = std::sync::Once::new();
                 NOTE.call_once(|| log::info!("better lyrics: off (YTM_LYRICS_SERVER is off and YTM_LYRICS_DIRECT isn't set)"));
             }
-            return Ok((vec![], false));
+            return Ok((vec![], route.no_key));
         }
         let form = stream_form(q);
         let proxied = match &route.proxy {
@@ -1039,6 +1086,18 @@ struct LyricsRoute {
     no_key: bool,
 }
 
+impl LyricsRoute {
+    /// Better Lyrics isn't asked at all.
+    fn asks_nothing(&self) -> bool {
+        self.proxy.is_none() && !self.direct
+    }
+}
+
+/// `lyrics_route` for this run.
+fn stream_route(keyed: bool) -> LyricsRoute {
+    lyrics_route(std::env::var("YTM_LYRICS_SERVER").ok().as_deref(), std::env::var("YTM_LYRICS_DIRECT").ok().as_deref(), keyed)
+}
+
 /// The route from `YTM_LYRICS_SERVER` and `YTM_LYRICS_DIRECT` (`1`, `true` or `on`), and
 /// whether this build has a key for `LYRICS_PROXY` (`keyed`). Without one it's left out as if
 /// there were no proxy, and the API is still asked only when that's switched on.
@@ -1259,10 +1318,31 @@ pub fn from_stream(body: &str, q: &Query) -> Vec<Lyrics> {
     out
 }
 
-/// A name for comparing: letters and digits only, in one width and case, with "Slowed
-/// Down" and "Speed Up" spelt as the shorter forms other releases use.
+/// `text` with its traditional Chinese characters as simplified ones, by Windows' own table:
+/// YouTube has many Chinese songs in the former, NetEase and QQ Music in the latter.
+#[cfg(windows)]
+fn simplified(text: &str) -> String {
+    use windows::Win32::Globalization::{LCMAP_SIMPLIFIED_CHINESE, LCMapStringEx};
+    if text.is_ascii() {
+        return text.to_owned();
+    }
+    let from: Vec<u16> = text.encode_utf16().collect();
+    // One for one, but for room should it ever not be.
+    let mut to = vec![0u16; from.len() * 2];
+    // SAFETY: both buffers are slices, and nothing else is passed.
+    let n = unsafe { LCMapStringEx(windows::core::w!("zh-CN"), LCMAP_SIMPLIFIED_CHINESE, &from, Some(&mut to), None, None, windows::Win32::Foundation::LPARAM(0)) };
+    if n > 0 { String::from_utf16_lossy(&to[..n as usize]) } else { text.to_owned() }
+}
+
+#[cfg(not(windows))]
+fn simplified(text: &str) -> String {
+    text.to_owned()
+}
+
+/// A name for comparing: letters and digits only, in one width, case and Chinese script, with
+/// "Slowed Down" and "Speed Up" spelt as the shorter forms other releases use.
 fn netease_norm(name: &str) -> String {
-    let n: String = name.nfkc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let n: String = simplified(name).nfkc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     n.replace("sloweddown", "slowed").replace("speedup", "spedup")
 }
 

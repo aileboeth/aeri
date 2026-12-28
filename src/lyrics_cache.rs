@@ -28,6 +28,7 @@ struct Entry {
     /// When it was saved (unix seconds).
     saved: u64,
     video_id: String,
+    /// NetEase was on. Which others were is in the file's name.
     netease: bool,
     /// No sources: Better Lyrics answered and nobody had lyrics.
     set: LyricsSet,
@@ -83,8 +84,9 @@ impl DiskCache {
         !video_id.is_empty() && video_id.len() <= 32 && video_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }
 
-    fn file(&self, video_id: &str, netease: bool) -> Option<PathBuf> {
-        Self::safe_video_id(video_id).then(|| self.dir.join(format!("{video_id}-{}.json.gz", u8::from(netease))))
+    /// `named`: the sources asked by name, a bit each, NetEase's the first.
+    fn file(&self, video_id: &str, named: impl Into<u8>) -> Option<PathBuf> {
+        Self::safe_video_id(video_id).then(|| self.dir.join(format!("{video_id}-{}.json.gz", named.into())))
     }
 
     fn custom_file(&self, video_id: &str) -> Option<PathBuf> {
@@ -131,11 +133,12 @@ impl DiskCache {
 
     /// The kept lyrics (`Some(empty)` for a kept "no lyrics"), unless there are none, they've
     /// expired or the file can't be read. Blocking IO: call from `spawn_blocking`.
-    pub fn load(&self, video_id: &str, netease: bool, now: u64) -> Option<LyricsSet> {
-        let path = self.file(video_id, netease)?;
+    pub fn load(&self, video_id: &str, named: impl Into<u8>, now: u64) -> Option<LyricsSet> {
+        let named = named.into();
+        let path = self.file(video_id, named)?;
         let bytes = std::fs::read(&path).ok()?;
         let entry = match decode::<Entry>(&bytes) {
-            Some(e) if e.current(crate::downloads::chosen_source) && e.video_id == video_id && e.netease == netease => e,
+            Some(e) if e.current(crate::downloads::chosen_source) && e.video_id == video_id && e.netease == (named & 1 != 0) => e,
             // A file of another version or that doesn't read is no use to anyone.
             _ => {
                 log::debug!("lyrics cache: {video_id} unreadable or old, dropped");
@@ -155,9 +158,10 @@ impl DiskCache {
     }
 
     /// Keep `set` (empty for "no lyrics"). Blocking IO: call from `spawn_blocking`.
-    pub fn store(&self, video_id: &str, netease: bool, set: &LyricsSet, now: u64) {
-        let Some(path) = self.file(video_id, netease) else { return };
-        let entry = Entry { version: VERSION, saved: now, video_id: video_id.to_owned(), netease, set: set.clone() };
+    pub fn store(&self, video_id: &str, named: impl Into<u8>, set: &LyricsSet, now: u64) {
+        let named = named.into();
+        let Some(path) = self.file(video_id, named) else { return };
+        let entry = Entry { version: VERSION, saved: now, video_id: video_id.to_owned(), netease: named & 1 != 0, set: set.clone() };
         let Some(bytes) = encode(&entry) else { return };
         // A download and a play can store one song at once.
         match crate::cache::write_atomic(&path, &bytes) {
@@ -232,6 +236,11 @@ mod tests {
         assert_eq!(text(&c.load("abc_DEF-123", false, 20).unwrap()), "hello");
         // Another NetEase setting is another entry.
         assert!(c.load("abc_DEF-123", true, 20).is_none());
+        // And QQ Music's.
+        assert!(c.load("abc_DEF-123", 2, 20).is_none());
+        c.store("abc_DEF-123", 3, &set("both"), 10);
+        assert_eq!(text(&c.load("abc_DEF-123", 3, 20).unwrap()), "both");
+        assert_eq!(text(&c.load("abc_DEF-123", false, 20).unwrap()), "hello");
         assert!(c.load("other", false, 20).is_none());
         let _ = std::fs::remove_dir_all(&c.dir);
     }
