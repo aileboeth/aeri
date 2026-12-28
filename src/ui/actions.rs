@@ -873,7 +873,11 @@ impl App {
             && !backup_prompt_open
             && let Some(link) = ctx.input(|i| crate::link::pasted(&i.events))
         {
-            self.actions.push(Action::OpenLink(link, false));
+            // Several songs' links go into a playlist together.
+            self.actions.push(match ctx.input(|i| crate::link::pasted_songs(&i.events)) {
+                Some(songs) => Action::AddToPlaylist(songs),
+                None => Action::OpenLink(link, false),
+            });
         }
         // In a text box, Ctrl+arrows move the cursor by words (and lines) instead; on a
         // focused button or slider they still skip and change the volume.

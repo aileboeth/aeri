@@ -1478,6 +1478,13 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 }
             });
         }
+        // Several songs' links go into a playlist together, not in the box.
+        if app.search_focused
+            && let Some(songs) = ui.input(|i| link::pasted_songs(&i.events))
+        {
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+            app.actions.push(Action::AddToPlaylist(songs));
+        }
         // A link pasted in takes the box, rather than join what's in it.
         if app.search_focused && ui.input(|i| link::pasted(&i.events).is_some()) {
             app.search_text.clear();

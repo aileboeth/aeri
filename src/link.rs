@@ -1,7 +1,7 @@
 //! Links to YouTube Music and YouTube, pasted into the app, to a jam or a shared theme,
 //! and to songs on other music services (`elsewhere`).
 
-use crate::model::Target;
+use crate::model::{Target, Track};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -32,6 +32,36 @@ pub fn parse(text: &str) -> Option<Link> {
 /// The first link pasted among `events`.
 pub fn pasted(events: &[egui::Event]) -> Option<Link> {
     events.iter().find_map(|e| if let egui::Event::Paste(text) = e { parse(text) } else { None })
+}
+
+/// The songs in a pasted list of links, one or more a line, each with what's written before
+/// it as its title: `None` for fewer than two, which is a link to open.
+pub fn songs(text: &str) -> Option<Vec<Track>> {
+    let mut out: Vec<Track> = Vec::new();
+    for line in text.lines() {
+        let mut title = String::new();
+        for word in line.split_whitespace() {
+            match parse_one(word) {
+                Some(Link::Song { id, .. }) => {
+                    let named = std::mem::take(&mut title);
+                    let named = named.trim_matches([' ', '-', '—', ':', '：', '|']);
+                    if !out.iter().any(|t| t.id == id) {
+                        out.push(Track { title: if named.is_empty() { id.clone() } else { named.to_owned() }, id, ..Default::default() });
+                    }
+                }
+                _ => {
+                    title.push_str(word);
+                    title.push(' ');
+                }
+            }
+        }
+    }
+    (out.len() > 1).then_some(out)
+}
+
+/// `songs` of what's pasted among `events`.
+pub fn pasted_songs(events: &[egui::Event]) -> Option<Vec<Track>> {
+    events.iter().find_map(|e| if let egui::Event::Paste(text) = e { songs(text) } else { None })
 }
 
 fn parse_one(word: &str) -> Option<Link> {
@@ -140,6 +170,17 @@ mod tests {
             "listen to this: https://youtu.be/lYBUbBu4W08, it's good",
         ] {
             assert_eq!(parse(url), song_link("lYBUbBu4W08", None), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_links_is_its_songs_once_each_with_their_titles() {
+        let text = "我怀念的 — 孙燕姿 https://music.youtube.com/watch?v=rfjeRtVsQXQ\r\nhttps://youtu.be/lYBUbBu4W08\n\nagain: https://youtu.be/lYBUbBu4W08";
+        let got = songs(text).unwrap();
+        assert_eq!(got.iter().map(|t| (t.id.as_str(), t.title.as_str())).collect::<Vec<_>>(), [("rfjeRtVsQXQ", "我怀念的 — 孙燕姿"), ("lYBUbBu4W08", "lYBUbBu4W08")]);
+        // One is a link to open, as is anything else.
+        for text in ["https://youtu.be/lYBUbBu4W08", "no links here", "https://music.youtube.com/playlist?list=PLabc https://youtu.be/lYBUbBu4W08"] {
+            assert!(songs(text).is_none(), "{text}");
         }
     }
 
