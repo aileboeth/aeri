@@ -403,6 +403,20 @@ impl LyricsSet {
     }
 }
 
+/// Whether the lyrics are in Chinese, by their characters: Japanese has kana among them, and
+/// what a source says the language is can be missing or wrong. A stray の doesn't count.
+pub fn in_chinese(l: &Lyrics) -> bool {
+    let (mut han, mut other) = (0usize, 0usize);
+    for c in l.lines.iter().flat_map(|l| l.text.chars()) {
+        match c {
+            '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' => han += 1,
+            '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7af}' => other += 1,
+            _ => {}
+        }
+    }
+    han > other * 5
+}
+
 /// Lyrics worth showing: some line is sung (the extension's `hideInstrumentalOnly`).
 pub fn usable(l: &Lyrics) -> bool {
     l.lines.iter().any(|x| !x.instrumental && !x.text.trim().is_empty())
@@ -2686,6 +2700,22 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
         dedup(n)
     };
     Ttml { lines: insert_instrumentals(lines, song), word_synced, language, songwriters }
+}
+
+#[cfg(test)]
+mod chinese_tests {
+    use super::{Provider, from_local_file, in_chinese};
+
+    #[test]
+    fn chinese_is_told_from_japanese_and_korean() {
+        let is = |text: &str| in_chinese(&from_local_file(text, 0).unwrap());
+        assert!(is("日夜颠倒连头款也凑不到\n墙板 被我砸烂") && is("從出生那年就飄著\nOh my love"));
+        assert!(is("山楂树の恋 就在那年夏天 我们说好不分开"));
+        for text in ["夢ならばどれほどよかったでしょう\n未だにあなたのことを夢にみる", "죽을 만큼 아파서 愛", "The club isn't the best place"] {
+            assert!(!is(text), "{text}");
+        }
+        assert_eq!(from_local_file("x", 0).unwrap().provider, Provider::LocalPlain);
+    }
 }
 
 #[cfg(test)]

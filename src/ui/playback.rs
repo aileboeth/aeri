@@ -170,7 +170,9 @@ impl App {
     }
 
     pub(super) fn romanize_lyrics(&self, lyrics: &Lyrics) -> bool {
-        self.show_roman && !self.lyric_prefs.skips_romanization(lyrics.language.as_deref())
+        // Pinyin is no help to someone who has the app in Chinese.
+        let read = || crate::i18n::current().starts_with("zh") && crate::lyrics::in_chinese(lyrics);
+        self.show_roman && !self.lyric_prefs.skips_romanization(lyrics.language.as_deref()) && !read()
     }
 
     /// The lyrics shown for the current song: the song's pick, then the listener's order.
