@@ -1512,7 +1512,8 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let look = app.look();
     let cs = &look.cover;
     let np = &look.now_playing;
-    let side = stacked.map_or_else(|| art_side(cs, col, app.fullscreen, ui.ctx().content_rect().width()), |(s, _)| s);
+    let ring = (cs.ring && stacked.is_none()).then(|| super::ring::disc(col));
+    let side = ring.map(|r| r.width()).or(stacked.map(|(s, _)| s)).unwrap_or_else(|| art_side(cs, col, app.fullscreen, ui.ctx().content_rect().width()));
     let free = 1.0 - stacked.map_or(0.0, |(_, g)| g);
     // Opening now playing, the cover grows into place.
     let opened = if cs.open_scale < 1.0 || cs.open_slide != 0.0 || cs.open_fade { theme::anim_bool_timed(ui.ctx(), "np-cover-open", app.np_open, cs.open_secs) } else { 1.0 };
@@ -1539,7 +1540,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let window_h = ui.ctx().content_rect().height();
     let [pad_x, pad_y] = fs.padding.unwrap_or(cs.padding);
     let shift = (vec2(cs.offset_vh[0], cs.offset_vh[1]) * window_h + vec2(pad_x, pad_y)) * free;
-    let center_y = col.top() + side / 2.0 + (col.height() - side - 110.0).max(0.0) * 0.35 * free;
+    let center_y = ring.map_or(col.top() + side / 2.0 + (col.height() - side - 110.0).max(0.0) * 0.35 * free, |r| r.center().y);
     let art = Rect::from_center_size(pos2(col.center().x, center_y), Vec2::splat(side)).translate(shift);
     let art = Rect::from_center_size(art.center(), art.size() * opening).translate(vec2(cs.open_slide * side * (1.0 - opened), settling * window_h));
     if cs.open_fade {
@@ -1568,6 +1569,10 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     for [y, blur, a] in [cs.shadow2, cs.shadow3, cs.shadow4, cs.shadow5].into_iter().flatten().filter(|_| shadowed) {
         widgets::soft_shadow_placed(ui, art.translate(vec2(0.0, y)), radius.min(255.0), blur, a);
+    }
+    // Over the shadow, which would dim the rays below.
+    if ring.is_some() {
+        super::ring::paint(app, ui, art, now);
     }
     if cs.opacity < 1.0 {
         ui.multiply_opacity(cs.opacity);
@@ -1705,6 +1710,8 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let w = side.min(col.width()).min(np.title_max_px.unwrap_or(f32::INFINITY)) - pad * 2.0;
     let joined = title_card.is_some_and(|c| c.attached);
     let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
+    let title_y = ring.map_or(title_y, |r| r.bottom() + super::ring::title_gap(side));
+    let w = if ring.is_some() { (col.width() - 24.0).max(w) } else { w };
     let line = track.artist_line();
     // With the theme's card (`np_content` puts it in the corner), no title here.
     if !np.shows_info_card(app.fullscreen) && np.shows_title(app.fullscreen) {
@@ -1766,6 +1773,9 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
         // Each artist opens their own page (features included).
         widgets::linked_text(ui, pos2(artist_x, title_y + title_px * 1.4), &line, &track.artists, artist_font, theme::with_alpha(theme::text_dim(), np.artist_alpha), w, &mut app.actions);
+        if ring.is_some() && np.song_buttons {
+            super::ring::song_buttons(app, ui, col.center().x, super::ring::buttons_top(title_y + title_px * 1.4, artist_px), w, track);
+        }
     }
     if no_lyrics && app.np_tab == NpTab::Lyrics {
         // A brief note, faded out after a few seconds.

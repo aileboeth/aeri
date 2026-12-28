@@ -15,6 +15,7 @@ mod colorpick;
 mod comments;
 mod cover_fade;
 mod related;
+mod ring;
 mod desktop_lyrics;
 mod suggested;
 mod theme_store;
@@ -1078,6 +1079,9 @@ pub struct App {
     visualizer: bool,
     /// Whether spectrum DSP is currently useful on a visible, playing surface.
     spectrum_running: bool,
+    /// The rays around a ringed cover (`ring`), and how far round they were when they stopped.
+    ring_levels: ring::Levels,
+    ring_rest: f32,
     /// Last visualizer preference seen by the visibility sync, including settings changes.
     spectrum_setting: bool,
     /// Bright album art is darkened behind now playing and the pages, for the text over it.
@@ -1526,7 +1530,7 @@ impl App {
             && self.playing()
             && self.np_open
             && self.current().is_some()
-            && self.visualizer
+            && (self.visualizer || self.look().cover.ring)
             && !self.phone_plays()
             && self.shown_video().is_none();
         if running != self.spectrum_running || self.visualizer != self.spectrum_setting {
@@ -1545,7 +1549,19 @@ impl App {
         storage: Option<&dyn eframe::Storage>,
         language: Option<String>,
     ) -> Self {
-        let get = |k: &str| storage.and_then(|s| s.get_string(k));
+        let saved = move |k: &str| storage.and_then(|s| s.get_string(k));
+        // Once, a copy that has the app's own look takes this fork's, and one shown in Chinese
+        // the songs' and artists' Chinese names (YouTube Music has "李荣浩" as "Ronghao Li" in
+        // English). Picked again after that, the others stay.
+        let (ours, chinese) = (saved("own_look").is_none(), crate::i18n::current().starts_with("zh"));
+        let get = move |k: &str| {
+            let v = saved(k);
+            match k {
+                "theme" if ours && v.as_deref().is_none_or(|t| crate::preset::current_id(t) == crate::preset::DEFAULT_ID) => Some("veya".to_owned()),
+                "content_language" if ours && chinese && v.as_deref().is_none_or(|l| l == "en") => Some(crate::i18n::current()),
+                _ => v,
+            }
+        };
         // Dev hook: YTM_FONT=<font name> tries a font without saving it.
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
         theme::set_lyric_font_choice(&get("lyric_font").unwrap_or_default());
@@ -1959,6 +1975,8 @@ impl App {
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             visualizer: get("visualizer").is_some_and(|v| v == "1"),
             spectrum_running: false,
+            ring_levels: Default::default(),
+            ring_rest: 0.0,
             spectrum_setting: get("visualizer").is_some_and(|v| v == "1"),
             dim_bright: get("dim_bright").is_none_or(|v| v == "1"),
             high_refresh: get("high_refresh").is_some_and(|v| v == "1"),
@@ -3802,6 +3820,7 @@ impl App {
         storage.set_string("comments", b(self.show_comments));
         storage.set_string("restricted_mode", b(self.restricted_mode));
         storage.set_string("content_language", self.locale.hl.to_owned());
+        storage.set_string("own_look", "1".to_owned());
         storage.set_string("content_country", self.locale.gl.to_owned());
         storage.set_string("download_dir", crate::downloads::saved_folder());
         storage.set_string("download_default", crate::downloads::default_name().to_owned());

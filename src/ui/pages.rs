@@ -7163,6 +7163,7 @@ fn built_in_picture(id: &str) -> Option<egui::ImageSource<'static>> {
     match id {
         "aeri" => Some(("bytes://theme/aeri.webp", include_bytes!("../../assets/themes/previews/aeri.webp")).into()),
         "classic" => Some(("bytes://theme/classic.webp", include_bytes!("../../assets/themes/previews/classic.webp")).into()),
+        "veya" => Some(("bytes://theme/veya.webp", include_bytes!("../../assets/themes/previews/veya.webp")).into()),
         _ => None,
     }
 }

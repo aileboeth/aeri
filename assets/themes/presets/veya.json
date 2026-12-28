@@ -1,0 +1,42 @@
+{
+  "id": "veya",
+  "name": "Veya",
+  "creators": ["aileboeth"],
+  "blurb": "A turning record with the music dancing around it, the song in the middle under it, and lyrics that blur as they get further from the one being sung.",
+  "source": "Veya Music",
+  "accent": "cover",
+  "background": {
+    "mode": "kawarp",
+    "solid": "#0c0a0e",
+    "saturation": 1.8,
+    "np_dim": 0.95,
+    "scrim": 0.12
+  },
+  "lyrics": {
+    "rem": 11,
+    "line_padding_rem": 1.7,
+    "anchor": 0.42,
+    "agent_align": "same",
+    "dim_alpha": 0.42,
+    "past": [[0.62, 1], [0.5, 2], [0.38, 3], [0.26, 4]],
+    "upcoming": [[0.68, 0.6], [0.58, 1.4], [0.46, 2.2], [0.34, 3.2], [0.24, 4]],
+    "rest_scale": 0.92,
+    "scale_secs": 0.45,
+    "hover_box": [0.1, 14],
+    "opacity_transition": { "secs": 0.4 },
+    "blur_transition": { "secs": 0.45 }
+  },
+  "cover": { "shape": "record", "spin_secs": 26, "ring": true, "shadow": 0.45, "shadow_blur": 60 },
+  "now_playing": { "title_align": "center", "title_px": 24, "artist_px": 16, "song_buttons": true },
+  "chrome": { "bar_height": 86, "bar_radius": 18, "bar_margin": [14, 14] },
+  "app": {
+    "page_bg": "same",
+    "sidebar": "glass",
+    "bar_alpha": 0.55,
+    "card_radius": 8,
+    "thumb_radius": 5,
+    "panel_radius": 14,
+    "search_radius": 21,
+    "text_dim": "#b2acba"
+  }
+}

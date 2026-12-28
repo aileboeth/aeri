@@ -828,6 +828,8 @@ pub struct CoverStyle {
     pub spin_when_paused: bool,
     /// Grooves and a spindle hole on `record`.
     pub record_details: bool,
+    /// The music as rays around a disc (`ui::ring`), which sizes and places the cover too.
+    pub ring: bool,
     pub brightness: f32,
     pub size: f32,
     /// Side as a fraction of the window's height, in place of `size`.
@@ -931,6 +933,7 @@ impl Default for CoverStyle {
             spin_secs: 60.0,
             spin_when_paused: false,
             record_details: false,
+            ring: false,
             brightness: 1.0,
             size: 1.0,
             size_vh: None,
@@ -971,6 +974,8 @@ pub struct NowPlayingStyle {
     /// The title block in the lyrics' font rather than the interface's.
     pub title_lyric_font: bool,
     pub show_title: bool,
+    /// Under a cover with a `ring`: the album, and buttons for the song.
+    pub song_buttons: bool,
     /// A translucent card in the corner with the song, in place of the title under the cover.
     pub info_card: bool,
     /// The card holds only the text, as wide as that, and stays over a `cover_fullbleed`
@@ -1124,7 +1129,7 @@ pub struct TitleCard {
 
 impl Default for NowPlayingStyle {
     fn default() -> Self {
-        Self { title_align: Align::Center, title_px: 24.0, artist_px: 16.0, title_lyric_font: false, show_title: true, info_card: false, info_card_text_only: false, show_video_switch: true, video_radius: None, switch: SwitchLook::default(), title_alpha: 1.0, artist_alpha: 1.0, title_weight: Weight::Bold, artist_weight: Weight::Regular, title_card: None, info_card_look: [0.45, 14.0], panel_frac: None, cover_controls: false, video_lyrics: false, video_max_frac: None, no_lyrics_text: String::new(), no_lyrics: NoLyrics::default(), video_panel_frac: None, video_pill: false, title_max_px: None, title_shadow: None, cover_buttons: [44.0, 0.5, 1.0], fullscreen_cover_buttons: None, fullscreen_panel_frac: None, fullscreen_padding: None, header_autohide: false, cover_play_px: 76.0, cover_play_bare: false, cover_progress: false, fullscreen_progress_px: 0.0, title_edge_fade: 0.0, info_card_top: false, info_card_margin: 0.0, info_card_weights: None, fullscreen_title_weight: None, fullscreen_panel_inset: None, fullscreen_progress_radius: 0.0, cover_play_hover: 1.0, info_card_fullscreen_only: false, fullscreen_show_title: None, fullscreen_text_px: None, fullscreen_title_card: None }
+        Self { title_align: Align::Center, title_px: 24.0, artist_px: 16.0, title_lyric_font: false, show_title: true, song_buttons: false, info_card: false, info_card_text_only: false, show_video_switch: true, video_radius: None, switch: SwitchLook::default(), title_alpha: 1.0, artist_alpha: 1.0, title_weight: Weight::Bold, artist_weight: Weight::Regular, title_card: None, info_card_look: [0.45, 14.0], panel_frac: None, cover_controls: false, video_lyrics: false, video_max_frac: None, no_lyrics_text: String::new(), no_lyrics: NoLyrics::default(), video_panel_frac: None, video_pill: false, title_max_px: None, title_shadow: None, cover_buttons: [44.0, 0.5, 1.0], fullscreen_cover_buttons: None, fullscreen_panel_frac: None, fullscreen_padding: None, header_autohide: false, cover_play_px: 76.0, cover_play_bare: false, cover_progress: false, fullscreen_progress_px: 0.0, title_edge_fade: 0.0, info_card_top: false, info_card_margin: 0.0, info_card_weights: None, fullscreen_title_weight: None, fullscreen_panel_inset: None, fullscreen_progress_radius: 0.0, cover_play_hover: 1.0, info_card_fullscreen_only: false, fullscreen_show_title: None, fullscreen_text_px: None, fullscreen_title_card: None }
     }
 }
 
@@ -2588,12 +2593,12 @@ mod tests {
         assert!(all().iter().all(|p| !p.app.sidebar_full_height && p.chrome.bar_align == BarAlign::Window), "a built-in theme changed");
     }
 
-    /// Only the app's own two come with it. The ones that did are for anyone to install, by
-    /// the ids they had.
+    /// Only the app's own two come with it, and this fork's. The ones that did are for anyone
+    /// to install, by the ids they had.
     #[test]
-    fn the_app_comes_with_two_themes() {
+    fn the_app_comes_with_its_own_themes() {
         let ids: Vec<&str> = all().iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["aeri", "classic"]);
+        assert_eq!(ids, ["aeri", "classic", "veya"]);
         assert_eq!(RETIRED.len(), 28);
         for id in RETIRED {
             assert!(valid_id(id) && !is_builtin(id) && is_retired(id), "{id}");
