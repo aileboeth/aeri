@@ -326,9 +326,7 @@ desktop-lyrics-unlock = 解锁桌面歌词
 desktop-lyrics-smaller = 缩小文字
 desktop-lyrics-larger = 放大文字
 desktop-lyrics-lock-short = 锁定
-desktop-lyrics-lock-tip = 锁定后鼠标会穿过歌词；把鼠标移到歌词上可以拖动或解锁
-desktop-lyrics-move = 拖动
-desktop-lyrics-move-tip = 按住拖动，移动后仍然锁定
+desktop-lyrics-lock-tip = 锁定后鼠标会穿过歌词；把鼠标移到歌词上可以解锁
 desktop-lyrics-unlock-short = 解锁
 
 ## Lyrics timing

@@ -368,10 +368,8 @@ desktop-lyrics-smaller = Smaller text
 desktop-lyrics-larger = Larger text
 # Short labels on the lyrics' bar. A click goes on to the next choice.
 desktop-lyrics-lock-short = Lock
-desktop-lyrics-lock-tip = Clicks go through the lyrics. Point at them to move or unlock them.
+desktop-lyrics-lock-tip = Clicks go through the lyrics. Point at them to unlock them.
 # On the locked lyrics, while the pointer is on them.
-desktop-lyrics-move = Move
-desktop-lyrics-move-tip = Drag to move them; they stay locked
 desktop-lyrics-unlock-short = Unlock
 
 ## Lyrics timing

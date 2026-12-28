@@ -2,7 +2,7 @@
 //! windows, so the lyrics can be read over any app or game. Pointing at it shows a bar with
 //! the player's buttons and how the lyrics look; its background drags it, its sides resize it.
 //! Locked, it lets every click through to what's under it, but for a small pill that shows
-//! while the pointer is on it, to drag it by or unlock it.
+//! while the pointer is on it, to unlock it.
 //!
 //! Turned on and locked from the player bar, Now playing's ⋯ menu (see `nowplaying`), the
 //! command palette, or the tray icon's menu.
@@ -43,7 +43,7 @@ const BAR: f32 = 36.0;
 /// The bar and the pill stay this long after the pointer last moved, in seconds.
 const LINGER: f64 = 1.8;
 /// The pill of a locked window.
-const PILL: Vec2 = vec2(132.0, 28.0);
+const PILL: Vec2 = vec2(72.0, 28.0);
 /// A translation's, or the next line's, size against the line's.
 const SUB: f32 = 0.56;
 /// A line comes up this long before it's sung, so it's there to read.
@@ -269,6 +269,8 @@ mod native {
         hwnd: Option<isize>,
         /// The size its region was last cut to.
         cut: (i32, i32),
+        /// Where on the window, in its pixels, the pointer holds it as it's dragged.
+        grab: Option<egui::Vec2>,
     }
 
     impl Window {
@@ -276,6 +278,19 @@ mod native {
         /// it through.
         pub fn pointer(&self) -> Option<egui::Pos2> {
             pointer(self.hwnd?)
+        }
+
+        /// Dragged along with the pointer while `held`: where the window goes now, in pixels.
+        /// Windows' own way isn't for this one: egui only asks for it for a window that has
+        /// the keyboard, which this one never takes.
+        pub fn dragged_to(&mut self, held: bool) -> Option<egui::Pos2> {
+            let Some(hwnd) = self.hwnd.filter(|_| held) else {
+                self.grab = None;
+                return None;
+            };
+            let (at, r) = (cursor()?, rect(hwnd)?);
+            let grab = *self.grab.get_or_insert(at - r.min);
+            Some(at - grab).filter(|to| *to != r.min)
         }
 
         /// While on, the window is drawn again as the pointer moves over it: one that lets the
@@ -348,6 +363,7 @@ mod native {
         // Not in the documentation, but what themed frames are drawn by.
         const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
         const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+        const WM_MOUSELEAVE: u32 = 0x2A3;
         // SAFETY: called by Windows with the window's own message, passed on as it came but for
         // the lparam that has Windows leave the frame alone.
         unsafe {
@@ -357,6 +373,9 @@ mod native {
                     DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
                     return LRESULT(1);
                 }
+                // Dev hook: a test's pointer is only in the messages it sends. Windows sees the
+                // real one elsewhere and says after each of them that it left.
+                WM_MOUSELEAVE if super::super::dev_var("YTM_LYRICS_CURSOR").is_some() => return LRESULT(0),
                 WM_NCDESTROY => {
                     let _ = RemoveWindowSubclass(hwnd, Some(frameless), id);
                 }
@@ -372,14 +391,31 @@ mod native {
             let (x, y) = at.split_once(',')?;
             return Some(egui::pos2(x.parse().ok()?, y.parse().ok()?));
         }
-        let (mut p, mut r) = (POINT::default(), RECT::default());
-        // SAFETY: both are ours; a window that's gone is an error.
-        unsafe {
-            GetCursorPos(&mut p).ok()?;
-            GetWindowRect(HWND(hwnd as *mut _), &mut r).ok()?;
+        let (p, r) = (cursor()?, rect(hwnd)?);
+        let inside = (r.left()..r.right()).contains(&p.x) && (r.top()..r.bottom()).contains(&p.y);
+        inside.then(|| (p - r.min).to_pos2())
+    }
+
+    /// Where the pointer is on the screen, in pixels.
+    fn cursor() -> Option<egui::Pos2> {
+        // Dev hook: a file that says so, for a test that leaves the real one alone.
+        if let Some(file) = super::super::dev_var("YTM_LYRICS_CURSOR") {
+            let at = std::fs::read_to_string(file).ok()?;
+            let (x, y) = at.trim().split_once(',')?;
+            return Some(egui::pos2(x.parse().ok()?, y.parse().ok()?));
         }
-        let inside = (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y);
-        inside.then(|| egui::pos2((p.x - r.left) as f32, (p.y - r.top) as f32))
+        let mut p = POINT::default();
+        // SAFETY: it's ours to write to.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some(egui::pos2(p.x as f32, p.y as f32))
+    }
+
+    /// Where the window is on the screen, in pixels.
+    fn rect(hwnd: isize) -> Option<egui::Rect> {
+        let mut r = RECT::default();
+        // SAFETY: it's ours to write to; a window that's gone is an error.
+        unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r) }.ok()?;
+        Some(egui::Rect::from_min_max(egui::pos2(r.left as f32, r.top as f32), egui::pos2(r.right as f32, r.bottom as f32)))
     }
 
     /// This app's window called `title`.
@@ -466,8 +502,9 @@ fn body(app: &mut App, ui: &mut Ui) -> Option<Duration> {
     if let Some(back) = super::dev_var("YTM_LYRICS_BACK").and_then(crate::preset::hex) {
         ui.painter().rect_filled(r, 0.0, back);
     }
+    let mut dragged = false;
     if !locked {
-        moves(ui, r);
+        dragged = moves(app, ui, r);
         // The wheel over it sizes the text: there's nothing in it to scroll.
         let wheel = ctx.input(|i| if i.pointer.hover_pos().is_some() { i.smooth_scroll_delta.y } else { 0.0 });
         if wheel != 0.0 {
@@ -481,13 +518,26 @@ fn body(app: &mut App, ui: &mut Ui) -> Option<Duration> {
     if pill > 0.01 {
         locked_pill(app, ui, pill);
     }
-    if [bar, pill].iter().any(|a| *a > 0.0 && *a < 1.0) { Some(FRAME) } else { wait }
+    if dragged || [bar, pill].iter().any(|a| *a > 0.0 && *a < 1.0) { Some(FRAME) } else { wait }
 }
 
-/// Unlocked: its background drags the window, its sides resize it.
-fn moves(ui: &mut Ui, r: Rect) {
+/// Unlocked: its background drags the window, its sides resize it. Whether it's dragged now.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn moves(app: &mut App, ui: &mut Ui, r: Rect) -> bool {
     let ctx = ui.ctx().clone();
     let bg = ui.interact(r, egui::Id::unique("desktop-lyrics-move"), Sense::drag());
+    #[cfg(windows)]
+    {
+        let d = &mut app.desktop_lyrics;
+        if let Some(to) = d.window.dragged_to(bg.dragged()) {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition((to.to_vec2() / d.ppp).to_pos2()));
+        }
+        if bg.dragged() {
+            // It moves under the pointer, which so rests on it: the bar stays.
+            d.moved_at = ctx.input(|i| i.time);
+        }
+    }
+    #[cfg(not(windows))]
     if bg.drag_started() {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
@@ -498,6 +548,7 @@ fn moves(ui: &mut Ui, r: Rect) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
         }
     }
+    bg.dragged()
 }
 
 /// Kept unrounded, so the wheel's small steps add up; drawn at whole points.
@@ -582,15 +633,11 @@ fn controls(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
     }
 }
 
-/// On a locked window: a handle to move it by, still locked, and its way out.
+/// On a locked window: its way out.
 fn locked_pill(app: &mut App, ui: &mut Ui, shown: f32) {
     let r = pill(ui.ctx().content_rect().width());
     ui.painter().rect_filled(r, r.height() / 2.0, Color32::from_black_alpha((170.0 * shown) as u8));
-    let (left, right) = r.shrink(2.0).split_left_right_at_fraction(0.5);
-    if button(ui, left, &Face::Text(crate::tr!("desktop-lyrics-move")), crate::tr!("desktop-lyrics-move-tip"), Sense::drag(), shown).drag_started() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-    if button(ui, right, &Face::Text(crate::tr!("desktop-lyrics-unlock-short")), crate::tr!("desktop-lyrics-unlock"), Sense::click(), shown).clicked() {
+    if button(ui, r.shrink(2.0), &Face::Text(crate::tr!("desktop-lyrics-unlock-short")), crate::tr!("desktop-lyrics-unlock"), Sense::click(), shown).clicked() {
         app.desktop_lyrics.locked = false;
     }
 }
