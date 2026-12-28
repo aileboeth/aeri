@@ -160,7 +160,14 @@ impl Client {
         let ask: Vec<usize> = (0..uniq.len()).filter(|&i| translate || (roman[i].is_none() && non_latin(uniq[i]))).collect();
         if !ask.is_empty() {
             let texts: Vec<&str> = ask.iter().map(|&i| uniq[i]).collect();
-            match self.unison(&texts, lang, target).await {
+            let answer = if crate::lyrics::unison_resting() {
+                Err(anyhow::anyhow!("not asked, it failed a while ago"))
+            } else {
+                let answer = self.unison(&texts, lang, target).await;
+                crate::lyrics::unison_answered(answer.is_ok());
+                answer
+            };
+            match answer {
                 Ok((rows, all_unneeded)) => {
                     unison_unneeded = translate && all_unneeded;
                     for (&i, (t, r)) in ask.iter().zip(rows) {
@@ -244,7 +251,7 @@ impl Client {
         if let Some(l) = lang {
             body["from"] = l.into();
         }
-        let v: Value = self.http.post(UNISON_TRANSLATE).json(&body).timeout(Duration::from_secs(15)).send().await?.error_for_status()?.json().await?;
+        let v: Value = self.http.post(UNISON_TRANSLATE).json(&body).timeout(Duration::from_secs(8)).send().await?.error_for_status()?.json().await?;
         parse_unison_rows(&v, lines.len())
     }
 

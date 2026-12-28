@@ -57,6 +57,38 @@ pub fn netease_enabled() -> bool {
     NAMED_ENABLED.load(Ordering::Relaxed) & NETEASE_BIT != 0
 }
 
+/// When Unison last failed to answer, for the lyrics and the translations both: it's let be
+/// for `UNISON_REST`, so while its site is down no song waits for it.
+static UNISON_FAILED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const UNISON_REST: Duration = Duration::from_secs(10 * 60);
+/// How much longer than the other sources Unison may take, once one of those has timed lyrics.
+const UNISON_GRACE: Duration = Duration::from_secs(1);
+
+pub(crate) fn unison_resting() -> bool {
+    UNISON_FAILED.lock().unwrap().is_some_and(|at| at.elapsed() < UNISON_REST)
+}
+
+pub(crate) fn unison_answered(ok: bool) {
+    *UNISON_FAILED.lock().unwrap() = (!ok).then(std::time::Instant::now);
+}
+
+/// What `slow` and `others` give, asked at once. With `enough` in what the others gave, `slow`
+/// is waited for only `grace` longer, and is an error after that.
+async fn with_grace<A, B>(slow: impl Future<Output = anyhow::Result<A>>, others: impl Future<Output = B>, enough: impl FnOnce(&B) -> bool, grace: Duration) -> (anyhow::Result<A>, B) {
+    tokio::pin!(slow, others);
+    tokio::select! {
+        a = &mut slow => (a, others.await),
+        b = &mut others => {
+            let a = if enough(&b) {
+                tokio::time::timeout(grace, slow).await.unwrap_or_else(|_| Err(anyhow::anyhow!("slower than the others, not waited for")))
+            } else {
+                slow.await
+            };
+            (a, b)
+        }
+    }
+}
+
 /// One source of lyrics, in the extension's default priority order (its
 /// `PROVIDER_CONFIGS`, with YouTube Music's own lyrics last of the synced ones and last of
 /// the plain ones instead of its two YouTube sources).
@@ -613,18 +645,30 @@ impl Client {
         log::info!("lyrics cache: miss for {}", q.video_id);
         // With no stream to bring LRCLib's, it's asked along with the rest, not after them.
         let lrclib = async { if stream_route(self.proxy_key.is_some()).asks_nothing() { Some(self.fetch_lrclib(q).await) } else { None } };
-        let (stream, unison, youtube, (netease, qq), lrclib) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, self.fetch_named(q, named), lrclib);
+        let others = async { tokio::join!(self.fetch_stream(q), youtube, self.fetch_named(q, named), lrclib) };
+        let resting = unison_resting();
+        let unison = async { if resting { Err(anyhow::anyhow!("not asked, it failed a while ago")) } else { self.fetch_unison(q).await } };
+        let timed = |l: &[Lyrics]| l.iter().any(|l| l.sync != Sync::None && usable(l));
+        let (unison, (stream, youtube, (netease, qq), lrclib)) = with_grace(unison, others, |(stream, youtube, (netease, qq), lrclib)| {
+            [stream, youtube].into_iter().flatten().any(|(l, _)| timed(l)) || [netease, qq].into_iter().chain(lrclib).flatten().any(|l| timed(l))
+        }, UNISON_GRACE)
+        .await;
+        if !resting {
+            unison_answered(unison.is_ok());
+        }
         let mut sources = Vec::new();
         // Whether every source answered, a "no lyrics" included: what's kept on disk is
         // only what nothing failed to add to.
         let mut all_ok = true;
+        // And the same of every one but Unison.
+        let mut others_ok = true;
         match stream {
             Ok((s, clean)) => {
-                all_ok &= clean;
+                others_ok &= clean;
                 sources.extend(s);
             }
             Err(e) => {
-                all_ok = false;
+                others_ok = false;
                 log::warn!("better lyrics failed: {e:#}");
             }
         }
@@ -637,25 +681,25 @@ impl Client {
         }
         match youtube {
             Ok((s, clean)) => {
-                all_ok &= clean;
+                others_ok &= clean;
                 sources.extend(s);
             }
             Err(e) => {
-                all_ok = false;
+                others_ok = false;
                 log::info!("youtube lyrics: {e:#}");
             }
         }
         match netease {
             Ok(source) => sources.extend(source),
             Err(err) => {
-                all_ok = false;
+                others_ok = false;
                 log::info!("NetEase lyrics: {err:#}");
             }
         }
         match qq {
             Ok(source) => sources.extend(source),
             Err(err) => {
-                all_ok = false;
+                others_ok = false;
                 log::info!("QQ Music lyrics: {err:#}");
             }
         }
@@ -669,7 +713,7 @@ impl Client {
             match answer {
                 Ok(s) => sources.extend(s),
                 Err(e) => {
-                    all_ok = false;
+                    others_ok = false;
                     log::info!("lrclib: {e:#}");
                 }
             }
@@ -678,11 +722,13 @@ impl Client {
             match self.search_lrclib(&title, q.main_artist, None).await {
                 Ok(hits) => sources.extend(from_lrclib_original(&hits, &title, q.main_artist, edit, duration)),
                 Err(e) => {
-                    all_ok = false;
+                    others_ok = false;
                     log::info!("lrclib original: {e:#}");
                 }
             }
         }
+        let only_unison_failed = others_ok && !all_ok;
+        all_ok &= others_ok;
         sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
         let set = LyricsSet { sources, incomplete: !all_ok };
         if crate::lyrics_cache::cacheable(all_ok, q.duration) {
@@ -691,6 +737,11 @@ impl Client {
         } else {
             log::info!("lyrics cache: not kept for {}, a lyrics source failed or the song's length is unknown", q.video_id);
         }
+        // Without Unison alone they're no worse a minute later: kept for replays, though not on
+        // disk, where they'd do without it for weeks.
+        if only_unison_failed && !set.sources.is_empty() {
+            self.keep_recent(q.video_id, named, &set);
+        }
         self.remember(q.video_id, named, &set);
         Ok(set)
     }
@@ -698,14 +749,17 @@ impl Client {
     /// Keeps a song's lyrics for replays, unless there are none or a source failed: like
     /// what's kept on disk, a partial answer is looked up again on the next play.
     fn remember(&self, video_id: &str, named: impl Into<u8>, set: &LyricsSet) {
-        if set.sources.is_empty() || set.incomplete {
-            return;
+        if !set.sources.is_empty() && !set.incomplete {
+            self.keep_recent(video_id, named.into(), set);
         }
+    }
+
+    fn keep_recent(&self, video_id: &str, named: u8, set: &LyricsSet) {
         let mut recent = self.recent.lock().unwrap();
         if recent.len() == RECENT {
             recent.pop_front();
         }
-        recent.push_back((video_id.to_owned(), named.into(), set.clone()));
+        recent.push_back((video_id.to_owned(), named, set.clone()));
     }
 
     /// NetEase's and QQ Music's lyrics, from whichever of them is on in `named`.
@@ -2632,6 +2686,34 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
         dedup(n)
     };
     Ttml { lines: insert_instrumentals(lines, song), word_synced, language, songwriters }
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::{UNISON_GRACE, with_grace};
+    use std::time::Duration;
+
+    async fn after(secs: u64) -> u64 {
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        secs
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_source_is_waited_for_only_while_the_others_have_nothing() {
+        for (slow, others, enough, answered, took) in [
+            // First: the others are waited for as ever.
+            (1, 3, true, true, 3),
+            // A little later than them, and much later.
+            (3, 3, true, true, 3),
+            (9, 2, true, false, 3),
+            // Nothing from the others: it may be all there is.
+            (9, 2, false, true, 9),
+        ] {
+            let start = tokio::time::Instant::now();
+            let (a, b) = with_grace(async { Ok(after(slow).await) }, after(others), |_| enough, UNISON_GRACE).await;
+            assert_eq!((a.is_ok(), b, start.elapsed().as_secs()), (answered, others, took), "{slow} {others} {enough}");
+        }
+    }
 }
 
 #[cfg(test)]
