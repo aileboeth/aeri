@@ -46,8 +46,9 @@ OutputBaseFilename=aeri-setup-{#AppVersion}{#Suffix}
 Compression=lzma2/ultra
 SolidCompression=yes
 WizardStyle=modern
-; The system's language where it's one of these, asked for only where it isn't.
-ShowLanguageDialog=auto
+; Chinese, whatever Windows itself is shown in; /LANG=en for English.
+ShowLanguageDialog=no
+LanguageDetectionMethod=none
 SetupIconFile=..\assets\icon\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 CloseApplications=yes
@@ -60,8 +61,8 @@ WindowsVersionNotSupported=This is the Aeri installer for Windows on ARM PCs, an
 #endif
 
 [Languages]
-Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 en.DataTitle=Data Folder
