@@ -397,7 +397,8 @@ pub enum Action {
     SortPlaylist(String, serde_json::Value),
     /// The open playlist's collaboration settings.
     Collaborate,
-    DeletePlaylist,
+    /// One of your own playlists, by its id and title, after asking.
+    DeletePlaylist(String, String),
     /// Delete an uploaded song from the account, after asking.
     DeleteUpload(Track),
     /// A song (to Library › Songs), an album or someone else's playlist: saved (true) or removed.

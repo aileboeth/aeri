@@ -1571,6 +1571,8 @@ pub struct Side {
     pub pinned: bool,
     /// Left out of the sidebar.
     pub hidden: bool,
+    /// Your own, as far as is known: it can be deleted.
+    pub own: bool,
 }
 
 /// A card's menu. `pin`: the playlist's place in the sidebar, where pinning or hiding it is offered.
@@ -1619,7 +1621,7 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
             {
                 crate::downloads::show_list(id, &[]);
             }
-            if let (Some(Side { pinned, hidden }), Target::Playlist(id)) = (pin, t) {
+            if let (Some(Side { pinned, hidden, .. }), Target::Playlist(id)) = (pin, t) {
                 if menu_action(ui, Some(if pinned { icon::PIN_OFF } else { icon::PIN }), if pinned { crate::tr!("widget-unpin-playlist") } else { crate::tr!("widget-pin-playlist") }) {
                     acts.push(Action::Pin(id.clone(), !pinned));
                 }
@@ -1631,6 +1633,12 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
                 menu_divider(ui);
                 if menu_action(ui, None, crate::tr!("ui-copy-link")) {
                     acts.push(Action::Share(t.clone()));
+                }
+            }
+            if let (Some(Side { own: true, .. }), Target::Playlist(id)) = (pin, t) {
+                menu_divider(ui);
+                if menu_action(ui, Some(icon::TRASH_2), crate::tr!("dialog-delete-playlist")) {
+                    acts.push(Action::DeletePlaylist(id.clone(), c.title.clone()));
                 }
             }
             not_interested_action(ui, t, acts);
@@ -4534,13 +4542,13 @@ mod menu_above_tests {
 mod not_interested_tests {
     use egui::{Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
 
-    use super::{NotInterested, card_menu_contents, not_interested_id};
+    use super::{NotInterested, Side, card_menu_contents, not_interested_id};
     use crate::model::{Card, Target, Track};
     use crate::ui::Action;
 
-    /// What Not interested sends from `target`'s menu, clicked all the way down, with
-    /// `tokens` left by Home (`None`: another page).
-    fn sent(target: Target, tokens: Option<&[(&str, &str)]>) -> Vec<(Target, String)> {
+    /// What `target`'s menu does, clicked all the way down, with `tokens` left by Home
+    /// (`None`: another page) and its place in the sidebar, if that's where it is.
+    fn clicked(target: Target, tokens: Option<&[(&str, &str)]>, side: Option<Side>) -> Vec<Action> {
         let ctx = egui::Context::default();
         let card = Card { title: "It".into(), subtitle: String::new(), thumbs: vec![], target, round: false, links: vec![], album: None };
         let tokens: Option<NotInterested> = tokens.map(|t| std::sync::Arc::new(t.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()));
@@ -4553,7 +4561,7 @@ mod not_interested_tests {
                 if let Some(tokens) = &tokens {
                     ui.data_mut(|d| d.insert_temp(not_interested_id(), tokens.clone()));
                 }
-                card_menu_contents(ui, &card, false, None, &mut acts);
+                card_menu_contents(ui, &card, false, side, &mut acts);
             });
             out.textures_delta.clear();
         };
@@ -4566,9 +4574,22 @@ mod not_interested_tests {
             frame(vec![button(false)]);
         }
         assert!(!acts.is_empty(), "never clicked");
-        let mut sent: Vec<_> = acts.into_iter().filter_map(|a| if let Action::NotInterested(t, token) = a { Some((t, token)) } else { None }).collect();
+        acts
+    }
+
+    fn sent(target: Target, tokens: Option<&[(&str, &str)]>) -> Vec<(Target, String)> {
+        let mut sent: Vec<_> = clicked(target, tokens, None).into_iter().filter_map(|a| if let Action::NotInterested(t, token) = a { Some((t, token)) } else { None }).collect();
         sent.dedup();
         sent
+    }
+
+    /// In the sidebar a playlist of your own can be deleted (after asking), by its id and
+    /// title; someone else's, or one anywhere else, can't.
+    #[test]
+    fn only_your_own_playlist_in_the_sidebar_offers_delete() {
+        let deleted = |side: Option<Side>| clicked(Target::Playlist("PL1".into()), None, side).into_iter().any(|a| matches!(a, Action::DeletePlaylist(id, title) if id == "PL1" && title == "It"));
+        assert!(deleted(Some(Side { own: true, ..Default::default() })));
+        assert!(!deleted(Some(Side::default())) && !deleted(None));
     }
 
     #[test]

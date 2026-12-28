@@ -209,16 +209,19 @@ fn main() -> eframe::Result {
         viewport = viewport.with_active(false);
     }
     let renderer = renderer::init(&data_dir());
-    // Desktop lyrics need a see-through window of their own, which OpenGL only makes when
-    // the first window is see-through too.
-    let saved = std::fs::read_to_string(data_dir().join("app.ron")).unwrap_or_default();
-    let desktop_lyrics = renderer == renderer::Renderer::OpenGl && saved_on(&saved, "desktop_lyrics");
+    // Desktop lyrics need a see-through window of their own. On Windows OpenGL makes one
+    // whenever it's asked to; elsewhere only when the first window is see-through too.
+    let opengl = renderer == renderer::Renderer::OpenGl;
+    let desktop_lyrics = opengl && !cfg!(windows) && {
+        let saved = std::fs::read_to_string(data_dir().join("app.ron")).unwrap_or_default();
+        saved_on(&saved, "desktop_lyrics")
+    };
     // Each, so each settles this run's choice.
     let see_through = backdrop::init(&data_dir(), renderer) | ui::init_pill(&data_dir(), renderer) | desktop_lyrics;
     if see_through {
         viewport = viewport.with_transparent(true);
     }
-    ui::set_desktop_lyrics_see_through(see_through && renderer == renderer::Renderer::OpenGl);
+    ui::set_desktop_lyrics_see_through(opengl && (see_through || cfg!(windows)));
     let options = eframe::NativeOptions {
         viewport,
         renderer: match renderer {

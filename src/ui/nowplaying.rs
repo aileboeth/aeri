@@ -2887,10 +2887,10 @@ fn desktop_lyrics_rows(app: &mut App, ui: &mut Ui) {
     if !available() {
         return;
     }
-    let was = app.desktop_lyrics.on;
-    switch_row(ui, crate::tr!("settings-desktop-lyrics"), &mut app.desktop_lyrics.on);
-    if !was && app.desktop_lyrics.needs_restart() {
-        app.toast(crate::tr!("settings-desktop-lyrics-restart-desc"));
+    let mut on = app.desktop_lyrics.on;
+    switch_row(ui, crate::tr!("settings-desktop-lyrics"), &mut on);
+    if on != app.desktop_lyrics.on {
+        super::desktop_lyrics::toggle(app);
     }
     if !app.desktop_lyrics.on {
         return;

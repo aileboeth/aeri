@@ -791,7 +791,7 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
             }
             Act::NewPlaylist => app.actions.push(Action::NewPlaylist(Vec::new())),
             Act::Recognize => super::recognize::start(app),
-            Act::DesktopLyrics => app.desktop_lyrics.on = !app.desktop_lyrics.on,
+            Act::DesktopLyrics => super::desktop_lyrics::toggle(app),
             Act::DesktopLyricsLock => app.desktop_lyrics.locked = !app.desktop_lyrics.locked,
             Act::AddToPlaylist | Act::Dislike | Act::Artist | Act::Album | Act::CopyLink | Act::SongInfo | Act::Download | Act::Radio => {
                 // The song playing now: another may have started since the palette opened.

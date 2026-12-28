@@ -578,11 +578,7 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmDeleteUpload { entity, title: t.title });
                 }
             }
-            Action::DeletePlaylist => {
-                if let Some(c) = self.current_collection().filter(|c| !c.is_album) {
-                    self.dialog = Some(Dialog::ConfirmDelete { id: c.id.clone(), title: c.title.clone() });
-                }
-            }
+            Action::DeletePlaylist(id, title) => self.dialog = Some(Dialog::ConfirmDelete { id, title }),
             Action::SaveToLibrary(target, save) => {
                 if !self.logged_in {
                     self.toast(crate::tr!("status-sign-in-save"));

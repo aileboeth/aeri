@@ -1,8 +1,9 @@
 //! System tray icon, shown while "Close to tray" is on.
 //!
-//! On Windows and macOS the icon is created on the UI thread (it owns the platform
-//! message window), so the app creates and drops it from `logic`. Clicks arrive on
-//! that thread's loop; they are queued here and the UI is woken to handle them.
+//! On macOS the icon is created on the UI thread, so the app creates and drops it from
+//! `logic`. On Windows it has a thread of its own: the open menu holds up the one it's on,
+//! and the desktop lyrics stood still behind it. Clicks arrive on that thread's loop; they
+//! are queued here and the UI is woken to handle them.
 //!
 //! On Linux the icon is a StatusNotifierItem (ksni) on D-Bus. A thread of its own makes
 //! it, changes it and takes it away, so a slow bus can't hold up the UI. The desktop may
@@ -35,6 +36,9 @@ pub enum Cmd {
 
 static PENDING: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 static INTERACTING: AtomicBool = AtomicBool::new(false);
+/// When the icon was last clicked.
+#[cfg(windows)]
+static TOUCHED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// How far a notch of the wheel over the icon moves the volume, in percent (Settings › Sound).
 #[cfg(target_os = "linux")]
@@ -91,8 +95,13 @@ struct Now {
 }
 
 pub struct Tray {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     icon: Icon,
+    #[cfg(windows)]
+    icon: threaded::Icon,
+    /// What the menu's ticks for the desktop lyrics say: on, and locked.
+    #[cfg(not(target_os = "linux"))]
+    lyrics: (bool, bool),
     /// Changes for the icon's thread to make. Dropped, the thread takes the icon away.
     #[cfg(target_os = "linux")]
     changes: std::sync::mpsc::Sender<Change>,
@@ -118,7 +127,7 @@ impl Tray {
         let png = icon.rgba(size).ok_or_else(|| anyhow::anyhow!("icon doesn't decode"))?;
         log::debug!("tray icon: {} at {size} px", icon.id);
         #[cfg(not(target_os = "linux"))]
-        return Ok(Self { icon: build(png, wake)?, shown: false, now: Now::default() });
+        return Ok(Self { icon: build(png, wake)?, lyrics: (false, false), shown: false, now: Now::default() });
         #[cfg(target_os = "linux")]
         {
             use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -169,16 +178,25 @@ impl Tray {
             return;
         }
         self.shown = shown;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         self.icon.set_shown(shown);
+        #[cfg(windows)]
+        self.icon.change(move |i| i.set_shown(shown));
         #[cfg(target_os = "linux")]
         let _ = self.changes.send(Box::new(move |t| t.shown = shown));
     }
 
     /// Whether the desktop lyrics are on, and locked: the menu's ticks.
     #[cfg(not(target_os = "linux"))]
-    pub fn set_lyrics(&self, on: bool, locked: bool) {
+    pub fn set_lyrics(&mut self, on: bool, locked: bool) {
+        if (on, locked) == self.lyrics {
+            return;
+        }
+        self.lyrics = (on, locked);
+        #[cfg(target_os = "macos")]
         self.icon.set_lyrics(on, locked);
+        #[cfg(windows)]
+        self.icon.change(move |i| i.set_lyrics(on, locked));
     }
 
     /// The song (title and artists) in the menu and the tooltip, and "Pause" while it plays.
@@ -189,8 +207,10 @@ impl Tray {
             return;
         }
         self.now = now.clone();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         self.icon.set_now(&now);
+        #[cfg(windows)]
+        self.icon.change(move |i| i.set_now(&now));
         #[cfg(target_os = "linux")]
         let _ = self.changes.send(Box::new(move |t| t.set_now(now)));
     }
@@ -339,6 +359,10 @@ fn push(cmd: Cmd, wake: &impl Fn()) {
 #[cfg(not(target_os = "linux"))]
 fn interact(wake: &impl Fn()) {
     INTERACTING.store(true, Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        *TOUCHED.lock().unwrap() = Some(std::time::Instant::now());
+    }
     wake();
 }
 
@@ -349,6 +373,11 @@ pub fn take() -> Vec<Cmd> {
 
 /// The UI may be losing focus because a tray icon or menu is being used.
 pub fn interacting() -> bool {
+    // The focus goes to the menu a moment after the click: frames come in between.
+    #[cfg(windows)]
+    if TOUCHED.lock().unwrap().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
+        return true;
+    }
     INTERACTING.load(Ordering::Relaxed)
 }
 
@@ -474,8 +503,95 @@ mod desktop {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use desktop::{Icon, build};
+#[cfg(windows)]
+use threaded::build;
+
+/// The icon on a thread of its own, with the message loop it and its menu need.
+#[cfg(windows)]
+mod threaded {
+    use std::sync::mpsc::{Sender, TryRecvError, channel};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_NULL};
+
+    use super::desktop;
+
+    type Change = Box<dyn FnOnce(&desktop::Icon) + Send>;
+
+    /// Dropped, the thread takes the icon away.
+    pub struct Icon {
+        changes: Option<Sender<Change>>,
+        id: u32,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    impl Icon {
+        pub fn change(&self, change: impl FnOnce(&desktop::Icon) + Send + 'static) {
+            if let Some(changes) = &self.changes {
+                let _ = changes.send(Box::new(change));
+                self.wake();
+            }
+        }
+
+        /// While the menu is open this is lost, but closing it sends the thread another.
+        fn wake(&self) {
+            // SAFETY: only an id and numbers; a thread that's gone is an error.
+            let _ = unsafe { PostThreadMessageW(self.id, WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    impl Drop for Icon {
+        fn drop(&mut self) {
+            self.changes = None;
+            self.wake();
+            // The app may be closing: an icon nobody took away stays until the pointer finds it.
+            let until = Instant::now() + Duration::from_millis(300);
+            while !self.thread.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    pub fn build(png: image::RgbaImage, wake: impl Fn() + Send + Sync + Clone + 'static) -> anyhow::Result<Icon> {
+        let (changes, to_make) = channel::<Change>();
+        let (tx, made) = channel();
+        let thread = std::thread::Builder::new().name("tray".into()).spawn(move || {
+            let icon = match desktop::build(png, wake) {
+                Ok(icon) => icon,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            // SAFETY: no arguments; it only reads the id.
+            let _ = tx.send(Ok(unsafe { GetCurrentThreadId() }));
+            let mut msg = MSG::default();
+            loop {
+                loop {
+                    match to_make.try_recv() {
+                        Ok(change) => change(&icon),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                }
+                // SAFETY: this thread's own messages, into a value that's ours.
+                unsafe {
+                    if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        return;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        })?;
+        let id = made.recv_timeout(Duration::from_secs(5)).map_err(|e| anyhow::anyhow!("the tray's thread: {e}"))??;
+        Ok(Icon { changes: Some(changes), id, thread })
+    }
+}
 
 #[cfg(target_os = "linux")]
 struct LinuxTray {

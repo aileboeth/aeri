@@ -10,6 +10,12 @@ use crate::model::Track;
 
 /// Liked Music's playlist id.
 pub const LIKED_MUSIC: &str = "LM";
+
+/// A playlist of the listener's own, to delete. The library doesn't say whose one is: until
+/// its page has, one that could be theirs counts (YouTube Music refuses otherwise).
+pub fn own(lists: &Lists, target: &crate::model::Target) -> bool {
+    matches!(target, crate::model::Target::Playlist(id) if id.starts_with("PL") && lists.get(id).is_none_or(|o| o.c.owned))
+}
 /// Library › Songs: every song saved to the library, kept as a list like Liked Music.
 pub const LIBRARY_SONGS: &str = crate::ytm::LIBRARY_SONGS;
 

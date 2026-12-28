@@ -4,12 +4,12 @@
 //! Locked, it lets every click through to what's under it, but for a small pill that shows
 //! while the pointer is on it, to drag it by or unlock it.
 //!
-//! Turned on, locked and sized from Now playing's ⋯ menu (see `nowplaying`), the command
-//! palette, or the tray icon's menu.
+//! Turned on and locked from the player bar, Now playing's ⋯ menu (see `nowplaying`), the
+//! command palette, or the tray icon's menu.
 //!
-//! Only OpenGL can make the window see-through, and only when the app's first window was
-//! made so: the setting takes effect from the next start (see `main`). On Wayland the app
-//! opens an X11 window instead, which can be placed and kept above the others.
+//! Only OpenGL can make the window see-through, and but for Windows only when the app's first
+//! window was made so: there the setting takes effect from the next start (see `main`). On
+//! Wayland the app opens an X11 window instead, which can be placed and kept above the others.
 
 mod line;
 
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use egui::{Color32, Pos2, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 
-use self::line::{Effect, Ink, Look, Place, Sung};
+use self::line::{Ink, Look, Place, Sung};
 use super::App;
 use super::widgets;
 use crate::theme::{self, icon};
@@ -54,27 +54,22 @@ const GO: f64 = 0.3;
 /// A break at least this long between two lines shows three dots that fill up.
 const BREAK: f64 = 6.0;
 
-/// The sung words' colors, by the name they're saved under.
-const COLORS: [(&str, &[Color32]); 4] = [
-    ("aurora", &[Color32::from_rgb(69, 247, 234), Color32::from_rgb(77, 178, 255), Color32::from_rgb(125, 134, 255), Color32::from_rgb(201, 134, 255)]),
-    ("white", &[Color32::WHITE]),
-    ("gold", &[Color32::from_rgb(255, 240, 184), Color32::from_rgb(255, 194, 77), Color32::from_rgb(255, 154, 61)]),
-    ("pink", &[Color32::from_rgb(255, 179, 214), Color32::from_rgb(255, 111, 168), Color32::from_rgb(201, 139, 255)]),
-];
-const EFFECTS: [(&str, Effect); 3] = [("fill", Effect::Fill), ("bounce", Effect::Bounce), ("still", Effect::Still)];
-const ALIGNS: [(&str, f32); 3] = [("center", 0.5), ("left", 0.0), ("right", 1.0)];
+/// Text that isn't sung: the song's name, and what's under the line, dimmer.
+const PLAIN: Color32 = Color32::from_rgba_premultiplied(230, 230, 230, 230);
+const UNDER: Color32 = Color32::from_rgba_premultiplied(199, 199, 199, 199);
+/// Paused, the lyrics fade by this.
+const PAUSED: f32 = 0.82;
 
 /// The window's height with text of `text` points: the bar's room, then the line with its
-/// translation, or two lines.
-fn height_for(text: f32, double: bool) -> f32 {
-    let lines = if double { text * 3.0 } else { text * 1.5 + text * SUB * 1.5 + 2.0 };
-    (BAR + lines + 10.0).round()
+/// translation.
+fn height_for(text: f32) -> f32 {
+    (BAR + text * 1.5 + text * SUB * 1.5 + 2.0 + 10.0).round()
 }
 
 static SEE_THROUGH: AtomicBool = AtomicBool::new(false);
 
-/// This run's first window was made see-through, on OpenGL: the lyrics' window can be
-/// too. Set once by `main`, before the window opens.
+/// The lyrics' window can be see-through in this run. Set once by `main`, before the app's
+/// own window opens.
 pub fn set_see_through(on: bool) {
     SEE_THROUGH.store(on, Ordering::Relaxed);
 }
@@ -91,12 +86,6 @@ pub(super) struct DesktopLyrics {
     pub text: f32,
     /// A hard dark edge around the letters, for a busy background.
     pub outline: bool,
-    /// Two lines, sung in turn, in place of one and its translation.
-    double: bool,
-    /// Into `COLORS`, `EFFECTS` and `ALIGNS`.
-    color: usize,
-    effect: usize,
-    align: usize,
     /// Its outer top-left, in points, and its width, where it was last.
     place: Option<Pos2>,
     width: f32,
@@ -121,17 +110,12 @@ impl DesktopLyrics {
             (n.len() == 4 && n.iter().all(|x| x.is_finite())).then(|| (pos2(n[0], n[1]), n[2].max(MIN_WIDTH)))
         });
         let on = |k: &str| get(k).is_some_and(|v| v == "1");
-        let one_of = |k: &str, names: &[&str]| get(k).and_then(|v| names.iter().position(|n| *n == v)).unwrap_or(0);
         DesktopLyrics {
             on: on("desktop_lyrics"),
             locked: on("desktop_lyrics_locked"),
             // By another name than the outline that used to be on for everyone.
             outline: on("desktop_lyrics_edge"),
             text: get("desktop_lyrics_text").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(TEXT_DEFAULT).clamp(TEXT.0, TEXT.1),
-            double: on("desktop_lyrics_double"),
-            color: one_of("desktop_lyrics_color", &COLORS.map(|c| c.0)),
-            effect: one_of("desktop_lyrics_effect", &EFFECTS.map(|e| e.0)),
-            align: one_of("desktop_lyrics_align", &ALIGNS.map(|a| a.0)),
             place: rect.map(|r| r.0),
             width: rect.map_or(WIDTH, |r| r.1),
             opened: None,
@@ -150,10 +134,6 @@ impl DesktopLyrics {
         storage.set_string("desktop_lyrics_locked", b(self.locked));
         storage.set_string("desktop_lyrics_text", format!("{}", self.text));
         storage.set_string("desktop_lyrics_edge", b(self.outline));
-        storage.set_string("desktop_lyrics_double", b(self.double));
-        storage.set_string("desktop_lyrics_color", COLORS[self.color].0.to_owned());
-        storage.set_string("desktop_lyrics_effect", EFFECTS[self.effect].0.to_owned());
-        storage.set_string("desktop_lyrics_align", ALIGNS[self.align].0.to_owned());
         if let Some(p) = self.place {
             storage.set_string("desktop_lyrics_rect", format!("{},{},{},{}", p.x, p.y, self.width, self.height()));
         }
@@ -165,7 +145,7 @@ impl DesktopLyrics {
     }
 
     fn height(&self) -> f32 {
-        height_for(self.text.round(), self.double)
+        height_for(self.text.round())
     }
 
     /// The pointer moved on it a moment ago, or rests on the locked window's pill.
@@ -186,6 +166,14 @@ fn pill(width: f32) -> Rect {
 /// Shows where the lyrics' window can be: OpenGL draws the app.
 pub fn available() -> bool {
     crate::renderer::active() == crate::renderer::Renderer::OpenGl
+}
+
+/// Turns them on or off, saying so where that has to wait for the next start.
+pub(super) fn toggle(app: &mut App) {
+    app.desktop_lyrics.on = !app.desktop_lyrics.on;
+    if app.desktop_lyrics.needs_restart() {
+        app.toast(crate::tr!("settings-desktop-lyrics-restart-desc"));
+    }
 }
 
 /// The lyrics' window is up, whatever the app's own is doing.
@@ -263,15 +251,17 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 /// What egui has no way to ask of the window: no shadow, border or line along its top, which
-/// Windows gives a window without a frame and which would show around nothing; no place in
-/// Alt+Tab; and a click on it leaves the keyboard where it was.
+/// Windows gives a window without a frame and which would show around nothing; no old-style
+/// title bar, which it draws over one cut to a region; no place in Alt+Tab; and a click on it
+/// leaves the keyboard where it was.
 #[cfg(windows)]
 mod native {
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows::Win32::System::Threading::GetCurrentProcessId;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SetWindowLongPtrW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, SetWindowLongPtrW, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
     use windows::core::{HSTRING, PCWSTR};
 
     #[derive(Default)]
@@ -332,6 +322,7 @@ mod native {
             unsafe {
                 if self.hwnd.is_none() {
                     self.hwnd = Some(h);
+                    let _ = SetWindowSubclass(hwnd, Some(frameless), 1, 0);
                     let (policy, border, corners) = (DWMNCRP_DISABLED, DWMWA_COLOR_NONE, DWMWCP_DONOTROUND);
                     let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy as *const _ as *const _, size_of_val(&policy) as u32);
                     let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, size_of_val(&border) as u32);
@@ -348,6 +339,30 @@ mod native {
                     SetWindowRgn(hwnd, Some(CreateRectRgn(0, 1, self.cut.0, self.cut.1)), true);
                 }
             }
+        }
+    }
+
+    /// Cut to a region, the window's frame is Windows' own to draw, not the desktop's: an
+    /// old-style title bar and border over the lyrics as the window is locked. None of it is.
+    unsafe extern "system" fn frameless(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _: usize) -> LRESULT {
+        // Not in the documentation, but what themed frames are drawn by.
+        const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
+        const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+        // SAFETY: called by Windows with the window's own message, passed on as it came but for
+        // the lparam that has Windows leave the frame alone.
+        unsafe {
+            match msg {
+                WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => return LRESULT(0),
+                WM_NCACTIVATE => {
+                    DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
+                    return LRESULT(1);
+                }
+                WM_NCDESTROY => {
+                    let _ = RemoveWindowSubclass(hwnd, Some(frameless), id);
+                }
+                _ => {}
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
         }
     }
 
@@ -447,6 +462,10 @@ fn body(app: &mut App, ui: &mut Ui) -> Option<Duration> {
     if fill > 0.0 {
         ui.painter().rect_filled(r.shrink(1.0), RADIUS, Color32::from_rgba_unmultiplied(18, 20, 32, (128.0 * fill) as u8));
     }
+    // Dev hook: something under them, to see the lyrics over what isn't black in a screenshot.
+    if let Some(back) = super::dev_var("YTM_LYRICS_BACK").and_then(crate::preset::hex) {
+        ui.painter().rect_filled(r, 0.0, back);
+    }
     if !locked {
         moves(ui, r);
         // The wheel over it sizes the text: there's nothing in it to scroll.
@@ -468,7 +487,7 @@ fn body(app: &mut App, ui: &mut Ui) -> Option<Duration> {
 /// Unlocked: its background drags the window, its sides resize it.
 fn moves(ui: &mut Ui, r: Rect) {
     let ctx = ui.ctx().clone();
-    let bg = ui.interact(r, egui::Id::unique("desktop-lyrics-move"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+    let bg = ui.interact(r, egui::Id::unique("desktop-lyrics-move"), Sense::drag());
     if bg.drag_started() {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
@@ -508,7 +527,7 @@ fn button(ui: &mut Ui, at: Rect, face: &Face, tip: &str, sense: Sense, shown: f3
     resp
 }
 
-/// The bar over the lyrics: the player's buttons, the text's size and look, lock and close.
+/// The bar over the lyrics: the player's buttons, the text's size, lock and close.
 fn controls(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
     #[derive(Clone, Copy)]
     enum Do {
@@ -517,27 +536,13 @@ fn controls(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
         Next,
         Smaller,
         Larger,
-        Lines,
-        Align,
-        Color,
-        Effect,
         Lock,
         Close,
     }
-    let d = &app.desktop_lyrics;
     let play = if app.playing() { (icon::PAUSE, tr!("ui-pause")) } else { (icon::PLAY, tr!("ui-play")) };
-    let align = [tr!("desktop-lyrics-center"), tr!("desktop-lyrics-left"), tr!("desktop-lyrics-right")][d.align];
-    let color = [tr!("desktop-lyrics-aurora"), tr!("desktop-lyrics-white"), tr!("desktop-lyrics-gold"), tr!("desktop-lyrics-pink")][d.color];
-    let effect = [tr!("desktop-lyrics-fill"), tr!("desktop-lyrics-bounce"), tr!("desktop-lyrics-still")][d.effect];
-    let groups: [&[(Do, Face, &str)]; 4] = [
+    let groups: [&[(Do, Face, &str)]; 3] = [
         &[(Do::Prev, Face::Icon(icon::SKIP_BACK), tr!("ui-previous")), (Do::Toggle, Face::Icon(play.0), play.1), (Do::Next, Face::Icon(icon::SKIP_FORWARD), tr!("ui-next"))],
         &[(Do::Smaller, Face::Text("A\u{2212}"), tr!("desktop-lyrics-smaller")), (Do::Larger, Face::Text("A+"), tr!("desktop-lyrics-larger"))],
-        &[
-            (Do::Lines, Face::Text(if d.double { tr!("desktop-lyrics-double") } else { tr!("desktop-lyrics-single") }), tr!("desktop-lyrics-lines-tip")),
-            (Do::Align, Face::Text(align), tr!("desktop-lyrics-align-tip")),
-            (Do::Color, Face::Text(color), tr!("desktop-lyrics-color-tip")),
-            (Do::Effect, Face::Text(effect), tr!("desktop-lyrics-effect-tip")),
-        ],
         // In words: as a pin, it read as "keep on top".
         &[(Do::Lock, Face::Text(tr!("desktop-lyrics-lock-short")), tr!("desktop-lyrics-lock-tip")), (Do::Close, Face::Icon(icon::X), tr!("desktop-lyrics-hide"))],
     ];
@@ -546,7 +551,7 @@ fn controls(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
         Face::Text(t) => ui.painter().layout_no_wrap((*t).to_owned(), theme::semibold(12.5), Color32::WHITE).size().x + 16.0,
     };
     const GAP: f32 = 9.0;
-    let total: f32 = groups.iter().flat_map(|g| g.iter()).map(|(_, f, _)| width(ui, f)).sum::<f32>() + GAP * 3.0 + 16.0;
+    let total: f32 = groups.iter().flat_map(|g| g.iter()).map(|(_, f, _)| width(ui, f)).sum::<f32>() + GAP * 2.0 + 16.0;
     let bar = Rect::from_center_size(pos2(r.center().x, r.top() + 4.0 + 15.0), vec2(total, 30.0));
     ui.painter().rect_filled(bar, 15.0, Color32::from_black_alpha((130.0 * shown) as u8));
     let mut x = bar.left() + 8.0;
@@ -572,10 +577,6 @@ fn controls(app: &mut App, ui: &mut Ui, r: Rect, shown: f32) {
         Some(Do::Next) => app.next(),
         Some(Do::Smaller) => set_text(app, app.desktop_lyrics.text.round() - TEXT_BUTTON_STEP),
         Some(Do::Larger) => set_text(app, app.desktop_lyrics.text.round() + TEXT_BUTTON_STEP),
-        Some(Do::Lines) => d.double = !d.double,
-        Some(Do::Align) => d.align = (d.align + 1) % ALIGNS.len(),
-        Some(Do::Color) => d.color = (d.color + 1) % COLORS.len(),
-        Some(Do::Effect) => d.effect = (d.effect + 1) % EFFECTS.len(),
         Some(Do::Lock) => d.locked = true,
         Some(Do::Close) => d.on = false,
     }
@@ -586,7 +587,7 @@ fn locked_pill(app: &mut App, ui: &mut Ui, shown: f32) {
     let r = pill(ui.ctx().content_rect().width());
     ui.painter().rect_filled(r, r.height() / 2.0, Color32::from_black_alpha((170.0 * shown) as u8));
     let (left, right) = r.shrink(2.0).split_left_right_at_fraction(0.5);
-    if button(ui, left, &Face::Text(crate::tr!("desktop-lyrics-move")), crate::tr!("desktop-lyrics-move-tip"), Sense::drag(), shown).on_hover_cursor(egui::CursorIcon::Grab).drag_started() {
+    if button(ui, left, &Face::Text(crate::tr!("desktop-lyrics-move")), crate::tr!("desktop-lyrics-move-tip"), Sense::drag(), shown).drag_started() {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
     if button(ui, right, &Face::Text(crate::tr!("desktop-lyrics-unlock-short")), crate::tr!("desktop-lyrics-unlock"), Sense::click(), shown).clicked() {
@@ -605,7 +606,7 @@ fn settle(p: f64) -> f32 {
     1.0 + 2.1 * u * u * u + 1.1 * u * u
 }
 
-/// The line being sung, and under it its translation or the next one; or two lines in turn.
+/// The line being sung, and under it its translation or the next one.
 /// Before the first line (and for a song without synced lyrics) the song's name. Returns
 /// when it wants to be drawn again, if it does.
 fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> Option<Duration> {
@@ -615,16 +616,19 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> Option<Duration> {
     let pos = app.lyric_clock.tick(pos, playing, now, speed);
     let d = &app.desktop_lyrics;
     let size = d.text.round();
-    let look = Look { stops: COLORS[d.color].1, effect: EFFECTS[d.effect].1, edge: d.outline };
-    let align = ALIGNS[d.align].1;
-    let p = ui.painter().clone();
-    let row = |i: usize| Rect::from_min_size(pos2(area.left(), area.top() + size * 1.5 * i as f32), vec2(area.width(), size * 1.5));
-    let sub = Rect::from_min_size(pos2(area.left(), row(1).top() + 2.0), vec2(area.width(), size * SUB * 1.5));
-    let still = |area: Rect, align: f32| Place { area, align, down: 0.0, scale: 1.0, alpha: 1.0 };
+    let look = Look { edge: d.outline, spacing: 1.0 };
+    let small = Look { spacing: 0.0, ..look };
+    let mut p = ui.painter().clone();
+    if !playing {
+        p.set_opacity(PAUSED);
+    }
+    let row = Rect::from_min_size(area.min, vec2(area.width(), size * 1.5));
+    let sub = Rect::from_min_size(pos2(area.left(), row.bottom() + 2.0), vec2(area.width(), size * SUB * 1.5));
+    let still = |area: Rect| Place { area, down: 0.0, scale: 1.0, alpha: 1.0 };
     let name = |app: &App| {
         if let Some(t) = app.current() {
-            line::paint(&p, &flat(&t.title), theme::bold, size, Ink::Flat(Color32::from_white_alpha(235)), &look, &still(row(0), align));
-            line::paint(&p, &flat(&t.artist_line()), theme::semibold, size * SUB, Ink::Flat(line::DIM), &look, &still(sub, align));
+            line::paint(&p, &flat(&t.title), theme::bold, size, Ink::Flat(PLAIN), &look, &still(row));
+            line::paint(&p, &flat(&t.artist_line()), theme::semibold, size * SUB, Ink::Flat(UNDER), &small, &still(sub));
         }
     };
     // The fields one by one, not `app`'s methods: the lyrics stay borrowed while what's
@@ -660,69 +664,47 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> Option<Duration> {
     };
     let moving = since < COME;
     let line = at(i);
-    let come = |area: Rect, align: f32| {
+    let come = |area: Rect| {
         let k = settle(since / COME);
-        Place { area, align, down: (1.0 - k) * size * 0.9, scale: 0.9 + 0.1 * k, alpha: (since / 0.32).clamp(0.0, 1.0) as f32 }
+        Place { area, down: (1.0 - k) * size * 0.9, scale: 0.9 + 0.1 * k, alpha: (since / 0.32).clamp(0.0, 1.0) as f32 }
     };
-    let go = |area: Rect, align: f32| {
+    let go = |area: Rect| {
         let k = (since / GO).clamp(0.0, 1.0) as f32;
-        Place { area, align, down: -k * k * size * 0.9, scale: 1.0 - 0.1 * k, alpha: 1.0 - k }
+        Place { area, down: -k * k * size * 0.9, scale: 1.0 - 0.1 * k, alpha: 1.0 - k }
     };
     let next = sung.get(i + 1).map(|n| n.1.text.trim().to_owned());
     // A break: three dots that fill up until the next line.
     let from = start(i) + line.dur + 0.4;
     let until = sung.get(i + 1).map(|_| start(i + 1) - LEAD);
     if let Some(until) = until.filter(|u| u - from >= BREAK && t >= from) {
-        dots(&p, row(0), align, size, ((t - from) / (until - from)) as f32, now, playing);
+        dots(&p, row, size, ((t - from) / (until - from)) as f32, now, playing);
         if let Some(next) = next {
-            line::paint(&p, &flat(&next), theme::semibold, size * SUB, Ink::Flat(line::DIM), &look, &still(sub, align));
+            line::paint(&p, &flat(&next), theme::semibold, size * SUB, Ink::Flat(UNDER), &small, &still(sub));
         }
         return if playing { Some(FRAME) } else { None };
     }
-    if app.desktop_lyrics.double {
-        // Line n on its own row, on the left above or the right below; the other row has the
-        // line sung after it.
-        for (k, sings) in [(i, true), (i + 1, false)] {
-            if k >= sung.len() {
-                continue;
-            }
-            let (area, align) = (row(k % 2), (k % 2) as f32);
-            if sings {
-                line::paint(&p, &line, theme::bold, size, Ink::Sung(t - start(i)), &look, &still(area, align));
-            } else {
-                if let Some(b) = before.filter(|b| moving && b % 2 == k % 2 && *b < sung.len()) {
-                    line::paint(&p, &at(b), theme::bold, size, Ink::Sung(1e6), &look, &go(area, align));
-                }
-                let mut place = come(area, align);
-                place.scale *= 0.94;
-                place.alpha *= 0.8;
-                line::paint(&p, &at(k), theme::bold, size, Ink::Flat(line::DIM), &look, &place);
-            }
-        }
-    } else {
-        if let Some(b) = before.filter(|b| since < GO && *b < sung.len()) {
-            line::paint(&p, &at(b), theme::bold, size, Ink::Sung(1e6), &look, &go(row(0), align));
-        }
-        line::paint(&p, &line, theme::bold, size, Ink::Sung(t - start(i)), &look, &come(row(0), align));
-        // Its translation, while Now playing shows those; else the next line.
-        let language = lyrics.language.as_deref();
-        let translate = app.show_trans && !app.lyric_prefs.skips_translation(language);
-        let (_, trans) = super::nowplaying::decorations(false, translate, app.lyric_prefs.target_for(language), app.lyrics_extras.as_ref(), id, lyrics);
-        let under = trans.get(sung[i].0).copied().flatten().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).or(next);
-        if let Some(under) = under {
-            let place = Place { alpha: (since / 0.3).clamp(0.0, 1.0) as f32, ..still(sub, align) };
-            line::paint(&p, &flat(&under), theme::semibold, size * SUB, Ink::Flat(line::DIM), &look, &place);
-        }
+    if let Some(b) = before.filter(|b| since < GO && *b < sung.len()) {
+        line::paint(&p, &at(b), theme::bold, size, Ink::Sung(1e6), &look, &go(row));
     }
-    let singing = playing && look.effect != Effect::Still && t < start(i) + line.dur + 0.1;
+    line::paint(&p, &line, theme::bold, size, Ink::Sung(t - start(i)), &look, &come(row));
+    // Its translation, while Now playing shows those; else the next line.
+    let language = lyrics.language.as_deref();
+    let translate = app.show_trans && !app.lyric_prefs.skips_translation(language);
+    let (_, trans) = super::nowplaying::decorations(false, translate, app.lyric_prefs.target_for(language), app.lyrics_extras.as_ref(), id, lyrics);
+    let under = trans.get(sung[i].0).copied().flatten().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).or(next);
+    if let Some(under) = under {
+        let place = Place { alpha: (since / 0.3).clamp(0.0, 1.0) as f32, ..still(sub) };
+        line::paint(&p, &flat(&under), theme::semibold, size * SUB, Ink::Flat(UNDER), &small, &place);
+    }
+    let singing = playing && t < start(i) + line.dur + 0.1;
     if moving || singing { Some(FRAME) } else { wait }
 }
 
 /// A break's three dots, `full` of the way through it.
-fn dots(p: &egui::Painter, area: Rect, align: f32, size: f32, full: f32, now: f64, playing: bool) {
+fn dots(p: &egui::Painter, area: Rect, size: f32, full: f32, now: f64, playing: bool) {
     let breath = if playing { 1.0 + 0.08 * (now * std::f64::consts::TAU / 2.4).sin() as f32 } else { 1.0 };
     let step = size * 0.78;
-    let x = area.left() + size * 0.4 + (area.width() - size * 0.8 - step * 2.0) * align;
+    let x = area.center().x - step;
     for i in 0..3 {
         let v = (full * 3.0 - i as f32).clamp(0.0, 1.0);
         let (at, radius) = (pos2(x + step * i as f32, area.center().y), size * 0.21 * (0.75 + 0.35 * v) * breath);
@@ -756,11 +738,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_looks_are_the_first_ones_and_every_height_holds_its_lines() {
-        let d = loaded(&[("desktop_lyrics_color", "plaid"), ("desktop_lyrics_effect", "bounce"), ("desktop_lyrics_text", "NaN")]);
-        assert_eq!((d.color, EFFECTS[d.effect].1, d.text), (0, Effect::Bounce, TEXT_DEFAULT));
+    fn a_size_that_isnt_one_is_the_usual_and_every_height_holds_its_lines() {
+        assert_eq!(loaded(&[("desktop_lyrics_text", "NaN")]).text, TEXT_DEFAULT);
         for text in [TEXT.0, TEXT_DEFAULT, TEXT.1] {
-            assert!(height_for(text, true) >= BAR + text * 3.0 && height_for(text, false) >= BAR + text * 1.5 * (1.0 + SUB));
+            assert!(height_for(text) >= BAR + text * 1.5 * (1.0 + SUB));
         }
     }
 

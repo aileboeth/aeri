@@ -950,6 +950,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let selected = !app.settings_open && matches!(&c.target, Target::Playlist(id) if app.page == Page::Playlist(id.clone()));
                 let active = widgets::active_state(ui, &c.target);
                 let pinned = matches!(&c.target, Target::Playlist(id) if app.pinned.contains(id));
+                let own = app.logged_in && super::lists::own(&app.lists, &c.target);
                 // Under the nav's icons, which centre on their row on a labelled rail.
                 let img_x = if item.rail_labels && t > 0.5 { rect.shrink2(vec2(item.side_margin, 0.0)).center().x } else { rect.left() + icon_x };
                 let img = Rect::from_center_size(pos2(img_x, rect.center().y), Vec2::splat(36.0));
@@ -958,7 +959,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let play = (a > 0.0).then(|| cover_play_rect(img)).map(|at| {
                     let name = format!("{} {}", crate::tr!("ui-play"), c.title);
                     let resp = named(ui.interact(at, ui.scope_id().with(("sidebar-play", i)), Sense::click()), &name);
-                    widgets::context_popup(&resp).show(|ui| widgets::card_menu_contents(ui, c, false, Some(widgets::Side { pinned, hidden: false }), &mut app.actions));
+                    widgets::context_popup(&resp).show(|ui| widgets::card_menu_contents(ui, c, false, Some(widgets::Side { pinned, hidden: false, own }), &mut app.actions));
                     resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
                 });
                 let play_hovered = play.as_ref().is_some_and(|r| r.hovered());
@@ -975,7 +976,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     ui.painter().rect_stroke(rect, theme::corner(8.0), egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
                 }
                 // Right-click: the menu a playlist's card has.
-                widgets::context_popup(&resp).show(|ui| widgets::card_menu_contents(ui, c, false, Some(widgets::Side { pinned, hidden: false }), &mut app.actions));
+                widgets::context_popup(&resp).show(|ui| widgets::card_menu_contents(ui, c, false, Some(widgets::Side { pinned, hidden: false, own }), &mut app.actions));
                 match &c.target {
                     Target::Album(id) | Target::Playlist(id) => widgets::paint_list_cover(ui, img, &c.thumbs, id, theme::thumb_radius(), 1.0),
                     _ => paint_cover(ui, img, &c.thumbs, theme::thumb_radius(), 1.0),
@@ -2586,6 +2587,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let (plain_text, album_text) = (plain_text + pill_w, album_text + pill_w);
     let right_button_step = 40.0;
     let speed_w = if app.tempo_on { right_button_step } else { 0.0 };
+    // The desktop lyrics' button, right of repeat, in a bar with room for it and every other one.
+    let words_w = {
+        let left_x = track.as_ref().map(|_| row.left() + 30.0 + art_side / 2.0 + 14.0 + chrome.disc_secs.map_or(0.0, |_| art_side * 0.46));
+        let spread = [chrome.transport_gap.clamp(0.7, 1.5), bar_scale * chrome.transport_scale.clamp(0.75, 1.5)];
+        let room = !song_middle && song_left_fold(row.x_range(), left_x, speed_w + WORDS_W, time_w, disliked, spread) == 0;
+        if super::desktop_lyrics::available() && room { WORDS_W } else { 0.0 }
+    };
+    let speed_w = speed_w + words_w;
     // The right-hand buttons left with `fold` of them folded away (see `song_left_fold`), speed too.
     let right_buttons = |fold: usize| bar_right_buttons(fold) + speed_w;
     // How the theme spreads and scales the transport's buttons.
@@ -2615,17 +2624,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let left_x = track.is_some().then(|| place(plain_text, 0).1);
     let transport_at = |fold: usize| left_transport(row.x_range(), left_x, right_buttons(fold), time_w, fold, disliked, spread);
     // Room between the repeat button's edge (plus a gap) and the speed/output/lyrics/queue/expand/
-    // mini player buttons. The volume with its slider takes 140 px plus the time; the icon alone, 36.
+    // mini player buttons. The volume with its slider takes `VOLUME_W` plus the time; the icon alone, 36.
     // (Transport tightened, volume folded into its icon, room right of the transport.)
     let fits = |song_end: f32, fold: usize| {
         let (tight, free) = if song_middle {
             let free = row.right() - right_buttons(fold) - song_end;
-            (free < 140.0 + time_w, free)
+            (free < VOLUME_W + time_w, free)
         } else {
             let (tight, _, _, free) = transport_at(fold);
             (tight, free)
         };
-        let compact_vol = free < 140.0 + time_w || chrome.volume_on_hover || chrome.hide_volume;
+        let compact_vol = free < VOLUME_W + time_w || chrome.volume_on_hover || chrome.hide_volume;
         (tight, compact_vol, free)
     };
     let fold = if song_middle {
@@ -2637,7 +2646,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // The album only takes room that's free: never the volume slider's or the time's.
     let room_at = |song_end: f32| {
         let (tight, compact_vol, free) = fits(song_end, fold);
-        (tight, compact_vol, free >= if compact_vol { 36.0 } else { 140.0 } + time_w)
+        (tight, compact_vol, free >= if compact_vol { 36.0 } else { VOLUME_W } + time_w)
     };
     let album_fits = room_at(place(album_text, fold).3) == room_at(place(plain_text, fold).3);
     let (art_x, song_x, middle_room, song_end) = place(if album_fits { album_text } else { plain_text }, fold);
@@ -2978,6 +2987,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if ends && ctl(ui, outer, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
         app.queue.repeat = app.queue.repeat.next();
     }
+    if words_w > 0.0 {
+        let at = Rect::from_center_size(pos2(center.x + half + WORDS_W / 2.0, center.y), Vec2::splat(18.0 * spread[1] + 16.0));
+        words_button(app, ui, at, 18.0 * spread[1], accent, dot_floor);
+    }
     let play_size = chrome.play_scale.clamp(0.8, 1.5);
     let pr = Rect::from_center_size(center, Vec2::splat(46.0 * play_size));
     let presp = ui.interact(pr, ui.scope_id().with("play"), Sense::click());
@@ -3136,7 +3149,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let vi = if compact_vol {
         Rect::from_center_size(pos2(rx - 16.0, cy), Vec2::splat(32.0))
     } else {
-        let slider = Rect::from_min_size(pos2(rx - 96.0, cy - 10.0), vec2(90.0, 20.0));
+        let slider = Rect::from_min_size(pos2(rx - 80.0, cy - 10.0), vec2(74.0, 20.0));
         volume_slider(app, ui, slider, "vol");
         Rect::from_center_size(pos2(slider.left() - 18.0, cy), Vec2::splat(32.0))
     };
@@ -3175,6 +3188,35 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let at = pos2(right - g.size().x, cy - g.size().y / 2.0);
         let hit = Rect::from_x_y_ranges(right - time_w..=right, at.y..=at.y + g.size().y);
         widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+    }
+}
+
+/// The desktop lyrics, on or off; a right click locks them where they are, or unlocks them.
+fn words_button(app: &mut App, ui: &mut Ui, at: Rect, size: f32, accent: Color32, dot_floor: f32) {
+    let on = app.desktop_lyrics.on;
+    let tip = if on { crate::tr!("desktop-lyrics-hide") } else { crate::tr!("desktop-lyrics-show") };
+    let resp = named(ui.interact(at, ui.scope_id().with("words"), Sense::click()), tip).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let color = if on { accent } else if resp.hovered() { theme::text() } else { theme::text_dim() };
+    // In Chinese, the character other players have here.
+    let label = if crate::i18n::current().starts_with("zh") { "\u{8bcd}" } else { "Aa" };
+    ui.painter().text(at.center(), Align2::CENTER_CENTER, label, theme::bold(size * 0.95), color);
+    if on {
+        ui.painter().circle_filled(pos2(at.center().x, (at.bottom() + 2.0).min(dot_floor)), 2.0, accent);
+    }
+    widgets::context_popup(&resp).show(|ui| {
+        widgets::menu_body(ui, 170.0);
+        if widgets::menu_action(ui, None, tip) {
+            super::desktop_lyrics::toggle(app);
+        }
+        if on {
+            let locked = app.desktop_lyrics.locked;
+            if widgets::menu_action(ui, Some(if locked { icon::PIN_OFF } else { icon::PIN }), if locked { crate::tr!("desktop-lyrics-unlock") } else { crate::tr!("desktop-lyrics-lock") }) {
+                app.desktop_lyrics.locked = !locked;
+            }
+        }
+    });
+    if resp.clicked() {
+        super::desktop_lyrics::toggle(app);
     }
 }
 
@@ -3252,6 +3294,11 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
 
 // ------------------------------------------------------------------ queue drawer
 
+/// The room the desktop lyrics' button takes beside repeat.
+const WORDS_W: f32 = 38.0;
+/// The volume's icon and its slider, and what's between them and their neighbours.
+const VOLUME_W: f32 = 124.0;
+
 /// The player bar's right-hand buttons, with `fold` of the bar's buttons folded away (see
 /// `song_left_fold`): now playing, the mini player, the queue, lyrics and where it plays,
 /// 40 apart. Volume and speed aside.
@@ -3316,7 +3363,7 @@ fn left_transport(row: egui::Rangef, song_x: Option<f32>, right: f32, time_w: f3
         let mid = transport_mid(row, half, right, song_x, least_tail(fold, disliked));
         (half, mid, row.max - right - (mid + half + 12.0))
     };
-    let tight = at(false).2 < 140.0 + time_w;
+    let tight = at(false).2 < VOLUME_W + time_w;
     let (half, mid, free) = at(tight);
     (tight, half, mid, free)
 }
@@ -4208,6 +4255,24 @@ mod tests {
             assert_eq!(fits, at(width as f32, 0.0).0, "{width}");
             assert_eq!(fits, width >= 1046, "{width}: fold {fold}");
         }
+    }
+
+    /// In the window as it opens, the desktop lyrics' button fits beside repeat with nothing
+    /// folded, the transport in the middle and the volume's slider in the bar.
+    #[test]
+    fn the_desktop_lyrics_button_fits_the_window_as_it_opens() {
+        use super::{VOLUME_W, WORDS_W};
+        let (flat, time_w) = ([1.0, 1.0], 80.0);
+        let row = egui::Rangef::new(16.0, crate::DEFAULT_SIZE[0] - 16.0);
+        let song_x = Some(row.min + 74.0);
+        assert_eq!(song_left_fold(row, song_x, WORDS_W, time_w, false, flat), 0);
+        let (_, half, mid, free) = left_transport(row, song_x, bar_right_buttons(0) + WORDS_W, time_w, 0, false, flat);
+        assert_eq!(mid, row.center());
+        assert!(free >= VOLUME_W + time_w, "{free}");
+        // Its place ends before the time's.
+        assert!(mid + half + WORDS_W <= row.max - bar_right_buttons(0) - VOLUME_W - time_w);
+        // A narrow window has none: it would fold another button away.
+        assert!(song_left_fold(egui::Rangef::new(16.0, 744.0), song_x, WORDS_W, time_w, false, flat) > 0);
     }
 
     /// With the song in the middle, as in Lucid, the cover never reaches the transport on its

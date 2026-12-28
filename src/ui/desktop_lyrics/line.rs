@@ -3,12 +3,13 @@
 //! longer than the window moves along with the singing.
 
 use egui::epaint::{Mesh, Vertex};
+use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Painter, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
 use crate::lyrics::Line;
 
-/// Words not sung yet, and text that isn't sung at all.
-pub const DIM: Color32 = Color32::from_rgb(224, 228, 237);
+/// Words not sung yet: see-through, so the white filling them stands out.
+const DIM: Color32 = Color32::from_rgba_premultiplied(158, 158, 158, 158);
 
 /// A piece of a line that fills at once: a word, or a character of Chinese or Japanese.
 #[derive(Debug, PartialEq)]
@@ -88,17 +89,6 @@ fn pieces(text: &str) -> Vec<(usize, f64)> {
     out
 }
 
-/// What the words do as they're sung.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Effect {
-    /// Fill from left to right, and stay a little raised.
-    Fill,
-    /// Fill, each with a hop.
-    Bounce,
-    /// The whole line in color.
-    Still,
-}
-
 #[derive(Clone, Copy)]
 pub enum Ink {
     /// Sung this far, in seconds from the line's start.
@@ -106,28 +96,21 @@ pub enum Ink {
     Flat(Color32),
 }
 
+#[derive(Clone, Copy)]
 pub struct Look {
-    /// The sung words' colors, from one end of the line to the other.
-    pub stops: &'static [Color32],
-    pub effect: Effect,
     /// A hard dark edge around the letters, beside the soft shadow.
     pub edge: bool,
+    /// Between the letters, in points.
+    pub spacing: f32,
 }
 
-/// Where and how a line is drawn: in `area`, at `align` across it (0: left, 1: right).
+/// Where and how a line is drawn: in the middle of `area`.
 pub struct Place {
     pub area: Rect,
-    pub align: f32,
     /// Moved down by this, scaled about its middle, and faded: a line coming or going.
     pub down: f32,
     pub scale: f32,
     pub alpha: f32,
-}
-
-fn ramp(stops: &[Color32], x: f32) -> Color32 {
-    let at = x.clamp(0.0, 0.9999) * (stops.len() - 1) as f32;
-    let i = at as usize;
-    if i + 1 >= stops.len() { stops[stops.len() - 1] } else { stops[i].lerp_to_gamma(stops[i + 1], at.fract()) }
 }
 
 /// How much of the fill's soft edge there is, as a share of a word's width.
@@ -138,22 +121,28 @@ pub fn paint(p: &Painter, line: &Sung, font: impl Fn(f32) -> FontId, size: f32, 
         return;
     }
     let mut size = size;
-    let mut g = p.layout_no_wrap(line.text.clone(), font(size), Color32::WHITE);
+    let layout = |size: f32| {
+        let format = TextFormat { font_id: font(size), extra_letter_spacing: look.spacing, color: Color32::WHITE, ..Default::default() };
+        let mut job = LayoutJob::single_section(line.text.clone(), format);
+        job.wrap.max_width = f32::INFINITY;
+        p.layout_job(job)
+    };
+    let mut g = layout(size);
     // Text that doesn't move along with the singing is made to fit instead.
     if let Ink::Flat(_) = ink
         && g.size().x > at.area.width()
     {
         size = (size * at.area.width() / g.size().x).max(size * 0.6);
-        g = p.layout_no_wrap(line.text.clone(), font(size), Color32::WHITE);
+        g = layout(size);
     }
     let over = (g.size().x - at.area.width()).max(0.0);
     let along = match ink {
         Ink::Sung(t) => ((t / line.dur.max(0.3) - 0.12) / 0.76).clamp(0.0, 1.0) as f32,
         Ink::Flat(_) => 0.0,
     };
-    let x = if over > 0.0 { at.area.left() - over * along } else { at.area.left() + (at.area.width() - g.size().x) * at.align };
+    let x = if over > 0.0 { at.area.left() - over * along } else { at.area.center().x - g.size().x / 2.0 };
     let origin = pos2(x, at.area.center().y - g.size().y / 2.0 + at.down);
-    let pivot = pos2(at.area.left() + at.area.width() * at.align, at.area.center().y + at.down);
+    let pivot = at.area.center() + vec2(0.0, at.down);
 
     let atlas = p.ctx().fonts(|f| f.font_image_size());
     let Some(row) = g.rows.first() else { return };
@@ -186,17 +175,11 @@ pub fn paint(p: &Painter, line: &Sung, font: impl Fn(f32) -> FontId, size: f32, 
         let (l, r) = (origin.x + base.x + l, origin.x + base.x + r);
         // How far its unit is sung, and what that does to it.
         let (done, lift, grow) = match (ink, line.units.get(u)) {
-            (Ink::Sung(_), _) if look.effect == Effect::Still => (1.0, 0.0, 1.0),
             (Ink::Sung(t), Some(unit)) => {
                 let done = ((t - unit.t) / unit.d).clamp(0.0, 1.0) as f32;
-                if look.effect == Effect::Bounce {
-                    let hop = (std::f64::consts::PI * ((t - unit.t) / unit.d.clamp(0.24, 0.42)).clamp(0.0, 1.0)).sin() as f32;
-                    (done, 0.2 * hop, 1.0 + 0.1 * hop)
-                } else {
-                    // A long note swells while it's held.
-                    let swell = if unit.d >= 0.9 { 0.07 * (std::f32::consts::PI * done).sin() } else { 0.0 };
-                    (done, 0.07 * (1.0 - (1.0 - done).powi(2)), 1.0 + swell)
-                }
+                // A long note swells while it's held.
+                let swell = if unit.d >= 0.9 { 0.07 * (std::f32::consts::PI * done).sin() } else { 0.0 };
+                (done, 0.07 * (1.0 - (1.0 - done).powi(2)), 1.0 + swell)
             }
             _ => (0.0, 0.0, 1.0),
         };
@@ -226,7 +209,6 @@ pub fn paint(p: &Painter, line: &Sung, font: impl Fn(f32) -> FontId, size: f32, 
             }
         }
     }
-    let (first, last) = (x, x + g.size().x.max(1.0));
     for (q, uv, l, w, done) in &quads {
         match ink {
             Ink::Flat(c) => quad(&mut mesh, *q, *uv, [0.0; 2], |_| c.gamma_multiply(at.alpha)),
@@ -234,7 +216,7 @@ pub fn paint(p: &Painter, line: &Sung, font: impl Fn(f32) -> FontId, size: f32, 
                 let w = w.max(1.0);
                 let end = done * (1.0 + SOFT);
                 let lit = |x: f32| ((end - (x - l) / w) / SOFT).clamp(0.0, 1.0);
-                let color = |x: f32| DIM.lerp_to_gamma(ramp(look.stops, (x - first) / (last - first)), lit(x)).gamma_multiply(at.alpha);
+                let color = |x: f32| DIM.lerp_to_gamma(Color32::WHITE, lit(x)).gamma_multiply(at.alpha);
                 quad(&mut mesh, *q, *uv, [l + (end - SOFT) * w, l + end * w], color);
             }
         }
@@ -293,14 +275,5 @@ mod tests {
         assert!(s.units.windows(2).all(|w| w[1].t >= w[0].t) && s.dur <= 4.0);
         let end = s.units.last().map(|u| u.t + u.d).unwrap();
         assert!(end <= s.dur, "{end}");
-    }
-
-    #[test]
-    fn colors_run_from_the_first_stop_to_the_last() {
-        let stops = [Color32::RED, Color32::GREEN, Color32::BLUE];
-        assert_eq!(ramp(&stops, 0.0), Color32::RED);
-        assert_eq!(ramp(&stops, 0.5), Color32::GREEN);
-        assert!(ramp(&stops, 1.0).b() > 250);
-        assert_eq!(ramp(&[Color32::WHITE], 0.7), Color32::WHITE);
     }
 }

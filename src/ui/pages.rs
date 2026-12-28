@@ -2095,7 +2095,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         if own {
                             if widgets::menu_action(ui, Some(icon::SETTINGS), crate::tr!("ui-edit")) { acts.push(Action::EditPlaylist); }
                             if widgets::menu_action(ui, Some(icon::USERS), crate::tr!("ui-collaborate")) { acts.push(Action::Collaborate); }
-                            if widgets::menu_action(ui, Some(icon::TRASH_2), crate::tr!("ui-delete")) { acts.push(Action::DeletePlaylist); }
+                            if widgets::menu_action(ui, Some(icon::TRASH_2), crate::tr!("ui-delete")) { acts.push(Action::DeletePlaylist(id.to_owned(), c.title.clone())); }
                         }
                     });
                 });
@@ -2490,7 +2490,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             for (k, &i) in order.iter().enumerate() {
                 let pin = side.map(|(pinned, hidden)| {
                     let has = |list: &[String]| matches!(&cards[i].target, Target::Playlist(id) if list.contains(id));
-                    widgets::Side { pinned: has(pinned), hidden: has(hidden) }
+                    widgets::Side { pinned: has(pinned), hidden: has(hidden), own: app.logged_in && super::lists::own(&app.lists, &cards[i].target) }
                 });
                 arrive::item(ui, g, k, 16.0, |ui| card(ui, &cards[i], CARD, false, pin, acts));
             }
