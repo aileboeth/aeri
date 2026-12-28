@@ -46,6 +46,8 @@ OutputBaseFilename=aeri-setup-{#AppVersion}{#Suffix}
 Compression=lzma2/ultra
 SolidCompression=yes
 WizardStyle=modern
+; The system's language where it's one of these, asked for only where it isn't.
+ShowLanguageDialog=auto
 SetupIconFile=..\assets\icon\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 CloseApplications=yes
